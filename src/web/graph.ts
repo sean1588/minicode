@@ -14,7 +14,7 @@ import {
   type AnalysisFindingFilter,
   type StructuralAnalysisReport,
 } from './analysis-helpers.ts';
-import { KIND_COLORS, buildStylesheet } from '../shared/graph-styles.ts';
+import { KIND_COLORS, ROLE_STYLES, buildStylesheet } from '../shared/graph-styles.ts';
 import {
   buildGraphFileIndex,
   buildGraphSearchResults,
@@ -24,6 +24,12 @@ import {
   buildFileFocusedSelection,
   buildGraphEdgeIndex,
 } from '../shared/graph-selection.ts';
+import {
+  buildReactSeedSelection,
+  computeHierarchyLayout,
+  filterReactEdges,
+  isReactGraphNode,
+} from '../shared/react-graph.ts';
 import {
   compareGraphNodeIds,
   getGraphNodeLabel,
@@ -81,6 +87,10 @@ interface GraphNode {
   exported?: boolean;
   startLine?: number;
   endLine?: number;
+  /** React role: component, hook, or context. */
+  role?: string;
+  /** Hooks called in the symbol's body (React components and hooks). */
+  hooks?: string[];
 }
 
 interface GraphEdge {
@@ -113,12 +123,23 @@ interface RefreshGraphDataOptions {
   showFeedback?: boolean;
 }
 
+/**
+ * `symbols`: the full dependency graph. `react`: only components, hooks and
+ * contexts, connected by renders/uses_hook/provides/consumes edges and laid
+ * out top-down as a hierarchy.
+ */
+type GraphViewMode = 'symbols' | 'react';
+
 let cy: CyInstance | null = null;
 const graphNodes = new Map<string, GraphNode>();
 let graphEdges: GraphEdge[] = [];
 let fileToSymbolIds = new Map<string, string[]>();
-// Adjacency index: node id → edges touching that node (O(1) neighbor lookup)
+// Adjacency index for the current view mode: node id → edges touching that
+// node (O(1) neighbor lookup). In React mode it only holds React edges.
 let edgeIndex = new Map<string, GraphEdge[]>();
+let viewMode: GraphViewMode = 'symbols';
+// Cap on nodes shown when React mode seeds the whole component hierarchy.
+const REACT_SEED_MAX_NODES = 150;
 const pinnedNames = new Set<string>();
 let allSymbolNames: string[] = [];
 let initialized = false;
@@ -129,6 +150,7 @@ const analysisExplanationCache = new Map<string, string>();
 let filePreviewModalInitialized = false;
 let latestFilePreviewRequestId = 0;
 let pendingGraphRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+
 
 const LAYOUT_OPTIONS: Record<string, unknown> = {
   name: 'cose',
@@ -173,11 +195,7 @@ export async function initGraph(): Promise<void> {
       return;
     }
 
-    seedPinnedSymbolsOrOnboarding(
-      graphNodes.size === 0
-        ? 'No JavaScript or TypeScript symbols are indexed yet. Create a file, then refresh the graph.'
-        : undefined,
-    );
+    seedViewOrOnboarding();
 
   } catch (err) {
     console.error('Graph init failed:', err);
@@ -311,7 +329,8 @@ function applyGraphSnapshot(graphData: GraphResponse, focusData: FocusResponse):
     target: e.target || e.to || '',
     kind: (e.kind || e.type || 'references').toLowerCase(),
   })).filter((edge) => edge.source && edge.target);
-  edgeIndex = buildGraphEdgeIndex(graphEdges);
+  syncReactModeAvailability();
+  rebuildEdgeIndex();
   fileToSymbolIds = buildGraphFileIndex(graphNodes);
   allSymbolNames = Array.from(graphNodes.keys()).sort();
 
@@ -366,11 +385,101 @@ function renderGraphAfterDataRefresh(previousVisibleIds: string[], preserveVisib
     return;
   }
 
+  seedViewOrOnboarding();
+}
+
+/** Seed an empty canvas for the current view mode. */
+function seedViewOrOnboarding(): void {
+  if (viewMode === 'react') {
+    seedReactHierarchy();
+    return;
+  }
   seedPinnedSymbolsOrOnboarding(
     graphNodes.size === 0
       ? 'No JavaScript or TypeScript symbols are indexed yet. Create a file, then refresh the graph.'
       : undefined,
   );
+}
+
+function hasReactNodes(): boolean {
+  for (const node of graphNodes.values()) {
+    if (isReactGraphNode(node)) return true;
+  }
+  return false;
+}
+
+/** Only offer React mode when the index holds React symbols. */
+function syncReactModeAvailability(): void {
+  const button = document.getElementById('graph-react-mode');
+  const available = hasReactNodes();
+  button?.classList.toggle('hidden', !available);
+  if (!available && viewMode === 'react') {
+    viewMode = 'symbols';
+    syncReactModeButton();
+  }
+}
+
+function syncReactModeButton(): void {
+  const button = document.getElementById('graph-react-mode');
+  if (!button) return;
+  const active = viewMode === 'react';
+  button.classList.toggle('active', active);
+  button.setAttribute('aria-pressed', String(active));
+  const searchInput = document.getElementById('graph-search') as HTMLInputElement | null;
+  if (searchInput) {
+    searchInput.placeholder = active
+      ? 'Search components, hooks, contexts or files...'
+      : 'Search symbols or files...';
+  }
+}
+
+function rebuildEdgeIndex(): void {
+  edgeIndex = buildGraphEdgeIndex(viewMode === 'react' ? filterReactEdges(graphEdges) : graphEdges);
+}
+
+/** Whether a node may appear on the canvas in the current view mode. */
+function isVisibleInViewMode(node: GraphNode): boolean {
+  return viewMode !== 'react' || isReactGraphNode(node);
+}
+
+function setViewMode(mode: GraphViewMode): void {
+  if (!cy || mode === viewMode) return;
+  viewMode = mode;
+  syncReactModeButton();
+  rebuildEdgeIndex();
+  cy.elements().remove();
+  document.getElementById('symbol-detail')?.classList.add('hidden');
+  syncDetailPanelLayout();
+  seedViewOrOnboarding();
+}
+
+/** Fill the canvas with the component hierarchy, walked down from root components. */
+function seedReactHierarchy(): void {
+  if (!cy) return;
+  const selection = buildReactSeedSelection({
+    nodes: graphNodes,
+    edges: graphEdges,
+    maxNodes: REACT_SEED_MAX_NODES,
+  });
+
+  if (selection.nodeIds.length === 0) {
+    const cyEl = document.getElementById('cy');
+    if (cyEl) showOnboardingHint(cyEl, 'No React components, hooks, or contexts are indexed yet.');
+    refreshAnalysisGraphState();
+    return;
+  }
+
+  for (const id of selection.nodeIds) {
+    addNodeToGraph(id);
+  }
+  for (const edge of selection.edges) {
+    addEdgeToGraph(edge);
+  }
+  if (selection.truncated) {
+    console.info(`[graph] React view shows the first ${REACT_SEED_MAX_NODES} React symbols; double-click nodes to expand further.`);
+  }
+  refreshAnalysisGraphState();
+  runLayout();
 }
 
 function seedPinnedSymbolsOrOnboarding(subtitle?: string): void {
@@ -664,9 +773,10 @@ function addNodeToGraph(id: string): void {
   removeOnboardingHint();
 
   const nodeData = graphNodes.get(id);
-  if (!nodeData) return;
+  if (!nodeData || !isVisibleInViewMode(nodeData)) return;
 
   const kind = (nodeData.kind || 'function').toLowerCase();
+  const role = nodeData.role || '';
   const name = getGraphNodeLabel(nodeData, id);
   const file = nodeData.filePath || nodeData.file || '';
 
@@ -681,8 +791,14 @@ function addNodeToGraph(id: string): void {
       exported: !!nodeData.exported,
       startLine: nodeData.startLine,
       endLine: nodeData.endLine,
+      role,
+      hooks: nodeData.hooks || [],
     },
-    classes: [kind, pinnedNames.has(id) ? 'pinned' : ''].filter(Boolean).join(' '),
+    classes: [
+      kind,
+      role ? `role-${role}` : '',
+      pinnedNames.has(id) ? 'pinned' : '',
+    ].filter(Boolean).join(' '),
   });
 }
 
@@ -706,7 +822,38 @@ function addEdgeToGraph(edge: GraphEdge): void {
 
 function runLayout(): void {
   if (!cy || cy.nodes().length === 0) return;
+  if (viewMode === 'react') {
+    cy.layout(buildReactLayoutOptions(cy)).run();
+    return;
+  }
   cy.layout(LAYOUT_OPTIONS).run();
+}
+
+/**
+ * Top-down hierarchy (see computeHierarchyLayout): components sit above what
+ * they render, hooks and contexts below their users, and no edge points
+ * sideways or up except ones that close a cycle.
+ */
+function buildReactLayoutOptions(cyInst: CyInstance): Record<string, unknown> {
+  const visibleIds = cyInst.nodes().map((n: CyElement) => n.id());
+  const visible = new Set(visibleIds);
+  const visibleEdges = new Map<string, GraphEdge>();
+  for (const id of visibleIds) {
+    for (const edge of edgeIndex.get(id) || []) {
+      if (visible.has(edge.source) && visible.has(edge.target)) {
+        visibleEdges.set(`${edge.source}->${edge.target}:${edge.kind}`, edge);
+      }
+    }
+  }
+  const positions = computeHierarchyLayout(visibleIds, [...visibleEdges.values()]);
+  return {
+    name: 'preset',
+    positions: (node: CyElement) => positions.get(node.id()) ?? { x: 0, y: 0 },
+    animate: true,
+    animationDuration: 300,
+    fit: true,
+    padding: 50,
+  };
 }
 
 function findNode(name: string): CyCollection | null {
@@ -1204,10 +1351,13 @@ async function showDetail(node: CyCollection, detailEl: HTMLElement): Promise<vo
     kind: node.data('kind') as string,
     file: node.data('file') as string,
     startLine: node.data('startLine') as number | undefined,
+    role: (node.data('role') as string | undefined) || '',
+    hooks: (node.data('hooks') as string[] | undefined) || [],
   };
   const isPinned = pinnedNames.has(data.qualifiedName);
-  const kind = data.kind || 'unknown';
-  const kindColor = KIND_COLORS[kind] ? KIND_COLORS[kind]!.border : '#565f89';
+  // React role (component/hook/context) is more telling than the syntactic kind.
+  const kind = data.role || data.kind || 'unknown';
+  const kindColor = ROLE_STYLES[kind]?.border ?? KIND_COLORS[kind]?.border ?? '#565f89';
 
   let html = `
     <div class="detail-header">
@@ -1226,6 +1376,17 @@ async function showDetail(node: CyCollection, detailEl: HTMLElement): Promise<vo
   html += `<button class="detail-pin header-btn" data-name="${escapeHtml(data.qualifiedName)}">${isPinned ? 'Unpin' : 'Pin to focus'}</button>`;
   html += `<button class="detail-explain-btn header-btn" data-name="${escapeHtml(data.qualifiedName)}">Explain</button>`;
   html += `</div>`;
+
+  if (data.hooks.length > 0) {
+    // Hooks defined in the project are clickable; external ones (useState, …) are plain chips.
+    const chips = data.hooks.map((hook) => {
+      const target = resolveGraphNodeIds(graphNodes, hook).find((id) => graphNodes.get(id)?.role === 'hook');
+      return target
+        ? `<a class="detail-link detail-hook-chip project-hook" data-target="${escapeHtml(target)}">${escapeHtml(hook)}</a>`
+        : `<span class="detail-hook-chip">${escapeHtml(hook)}</span>`;
+    }).join('');
+    html += `<div class="detail-section" id="detail-hooks"><div class="detail-section-title">Hooks used</div><div class="detail-hook-list">${chips}</div></div>`;
+  }
 
   // Source
   html += `<div id="detail-source"><div class="detail-section-title">Source</div><pre class="detail-code">Loading...</pre></div>`;
@@ -1275,6 +1436,8 @@ async function showDetail(node: CyCollection, detailEl: HTMLElement): Promise<vo
     document.addEventListener('mousemove', onMove);
     document.addEventListener('mouseup', onUp);
   });
+
+  bindDetailLinks(detailEl, '#detail-hooks .detail-link');
 
   const pinBtn = detailEl.querySelector('.detail-pin') as HTMLButtonElement;
   pinBtn.addEventListener('click', async () => {
@@ -1394,22 +1557,27 @@ async function loadDepsAndRefs(name: string, detailEl: HTMLElement): Promise<voi
     }
 
     // Clicking a dep/ref link adds it to the graph and navigates
-    detailEl.querySelectorAll('.detail-link').forEach((link) => {
-      link.addEventListener('click', () => {
-        const target = (link as HTMLElement).dataset.target || '';
-        expandNodeAndLayout(target);
-        if (!cy) return;
-        const targetNode = cy.getElementById(target);
-        if (targetNode.length) {
-          cy.animate({ center: { eles: targetNode }, zoom: 1.5 }, { duration: 300 });
-          targetNode.flashClass('highlighted', 1000);
-          showDetail(targetNode, detailEl);
-        }
-      });
-    });
+    bindDetailLinks(detailEl, '#detail-deps .detail-link, #detail-refs .detail-link');
   } catch {
     // Silently fail
   }
+}
+
+/** Clicking a symbol link in the detail panel adds it to the graph and navigates to it. */
+function bindDetailLinks(detailEl: HTMLElement, selector: string): void {
+  detailEl.querySelectorAll(selector).forEach((link) => {
+    link.addEventListener('click', () => {
+      const target = (link as HTMLElement).dataset.target || '';
+      expandNodeAndLayout(target);
+      if (!cy) return;
+      const targetNode = cy.getElementById(target);
+      if (targetNode.length) {
+        cy.animate({ center: { eles: targetNode }, zoom: 1.5 }, { duration: 300 });
+        targetNode.flashClass('highlighted', 1000);
+        showDetail(targetNode, detailEl);
+      }
+    });
+  });
 }
 
 async function loadAnnotations(name: string, detailEl: HTMLElement): Promise<void> {
@@ -1494,6 +1662,7 @@ async function togglePin(name: string, node: CyCollection, btnEl: HTMLButtonElem
 
 function setupToolbar(): void {
   const searchInput = document.getElementById('graph-search') as HTMLInputElement;
+  const reactModeBtn = document.getElementById('graph-react-mode') as HTMLButtonElement;
   const analyzeBtn = document.getElementById('graph-analyze') as HTMLButtonElement;
   const refreshBtn = document.getElementById('graph-refresh') as HTMLButtonElement;
   const fitBtn = document.getElementById('graph-fit') as HTMLButtonElement;
@@ -1554,7 +1723,11 @@ function setupToolbar(): void {
 
   function updateDropdownResults(): void {
     // Rank symbols from the latest graph snapshot so new files appear after refresh.
-    const rankedSymbols = allSymbolNames.slice().sort((a, b) => compareGraphNodeIds(a, b, graphNodes));
+    // React mode only offers symbols it can show (components, hooks, contexts).
+    const candidates = viewMode === 'react'
+      ? allSymbolNames.filter((id) => isReactGraphNode(graphNodes.get(id)))
+      : allSymbolNames.slice();
+    const rankedSymbols = candidates.sort((a, b) => compareGraphNodeIds(a, b, graphNodes));
     const results = buildGraphSearchResults({
       query: searchInput.value,
       symbolIds: rankedSymbols,
@@ -1585,6 +1758,10 @@ function setupToolbar(): void {
     if (!searchInput.contains(e.target as Node) && !dropdown.contains(e.target as Node)) {
       dropdown.classList.add('hidden');
     }
+  });
+
+  reactModeBtn.addEventListener('click', () => {
+    setViewMode(viewMode === 'react' ? 'symbols' : 'react');
   });
 
   fitBtn.addEventListener('click', () => {

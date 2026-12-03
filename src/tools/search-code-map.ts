@@ -1,6 +1,6 @@
 import type { ToolDefinition } from "@sean.holung/minicode-sdk";
 import { expectNonEmptyString, expectOptionalNumber } from "@sean.holung/minicode-sdk";
-import { getSymbolDisplayName, getSymbolLookupNames } from "../indexer/symbol-names.js";
+import { getSymbolDisplayName, getSymbolKindLabel, getSymbolLookupNames } from "../indexer/symbol-names.js";
 import type { IndexedSymbol, ProjectIndex } from "../indexer/types.js";
 import { searchSymbols } from "../shared/symbol-search.js";
 
@@ -91,7 +91,7 @@ export function buildAmbiguityHint(matches: ReadonlyArray<IndexedSymbol>): strin
 }
 
 function formatMatchLine(s: IndexedSymbol): string {
-  const main = `- ${getSymbolDisplayName(s)} (${s.kind}) — ${s.filePath}:${s.startLine} — qualified: ${s.qualifiedName}`;
+  const main = `- ${getSymbolDisplayName(s)} (${getSymbolKindLabel(s)}) — ${s.filePath}:${s.startLine} — qualified: ${s.qualifiedName}`;
   const summary = summarizeDocComment(s.docComment);
   return summary ? `${main}\n    └─ ${summary}` : main;
 }

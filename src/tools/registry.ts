@@ -16,6 +16,7 @@ import { createGetDependenciesTool } from "./get-dependencies.js";
 import { createReadSymbolTool } from "./read-symbol.js";
 import { createFindPathTool } from "./find-path.js";
 import { createSearchCodeMapTool } from "./search-code-map.js";
+import { createGetComponentTreeTool, hasReactSymbols } from "./get-component-tree.js";
 import { buildPostEditDiagnostic } from "./post-edit-diagnostics.js";
 
 export { ToolRegistry };
@@ -84,6 +85,11 @@ export function createToolRegistry(
     tools.splice(3, 0, createGetDependenciesTool(projectIndex));
     tools.splice(4, 0, createFindPathTool(projectIndex));
     tools.splice(5, 0, createSearchCodeMapTool(projectIndex));
+    // React-only tool: registered when the index already holds components,
+    // hooks, or contexts, so non-React projects don't pay for its schema.
+    if (hasReactSymbols(projectIndex)) {
+      tools.splice(6, 0, createGetComponentTreeTool(projectIndex));
+    }
   }
 
   return new ToolRegistry(tools);

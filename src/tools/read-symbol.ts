@@ -7,7 +7,7 @@ import {
   expectNonEmptyString,
   expectOptionalBoolean,
 } from "@sean.holung/minicode-sdk";
-import { getSymbolDisplayName } from "../indexer/symbol-names.js";
+import { getSymbolDisplayName, getSymbolKindLabel } from "../indexer/symbol-names.js";
 import type { ProjectIndex } from "../indexer/types.js";
 import {
   formatAmbiguousSymbolMatches,
@@ -82,7 +82,7 @@ export function createReadSymbolTool(
           .join("\n");
 
         const parts: string[] = [
-          `# ${getSymbolDisplayName(symbol)} (${symbol.kind})`,
+          `# ${getSymbolDisplayName(symbol)} (${getSymbolKindLabel(symbol)})`,
           `File: ${symbol.filePath}`,
           `Lines: ${symbol.startLine}-${symbol.endLine}`,
           "",
@@ -137,7 +137,7 @@ export function createReadSymbolTool(
       }
 
       const sigParts = [
-        `# ${getSymbolDisplayName(symbol)} (${symbol.kind})`,
+        `# ${getSymbolDisplayName(symbol)} (${getSymbolKindLabel(symbol)})`,
         `File: ${symbol.filePath}`,
         `Lines: ${symbol.startLine}-${symbol.endLine}`,
         "",

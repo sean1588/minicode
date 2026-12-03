@@ -179,7 +179,8 @@ h1 .logo-glyph svg {
   background: var(--bg-hover);
 }
 
-/* Graph toggle active state */
+/* Graph toggle and React view mode active state */
+#graph-react-mode.active,
 #graph-toggle.active {
   background: var(--accent-soft);
   border-color: var(--accent-line);
@@ -1170,6 +1171,17 @@ footer {
   display: flex; align-items: center; gap: 8px; margin-bottom: 6px;
 }
 .detail-name { font-size: 15px; font-weight: 600; color: var(--text); word-break: break-all; }
+
+.detail-hook-list { display: flex; flex-wrap: wrap; gap: 4px; }
+.detail-hook-chip {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--border);
+  color: var(--text-dim);
+}
+.detail-hook-chip.project-hook { color: #ff79c6; border-color: rgba(255,121,198,0.4); }
 
 .detail-kind-badge {
   font-size: 10px;

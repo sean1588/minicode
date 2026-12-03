@@ -1,5 +1,13 @@
 import type { IndexedSymbol, SymbolKind } from "./types.js";
 
+/**
+ * Kind label for agent-facing output: the React role (`component`, `hook`,
+ * `context`) when the symbol has one, otherwise its syntactic kind.
+ */
+export function getSymbolKindLabel(symbol: IndexedSymbol): string {
+  return symbol.react?.role ?? symbol.kind;
+}
+
 function dedupe(values: string[]): string[] {
   return [...new Set(values.filter((value) => value.length > 0))];
 }

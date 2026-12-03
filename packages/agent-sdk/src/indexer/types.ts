@@ -10,6 +10,30 @@ export type SymbolKind =
   | "method";
 
 /**
+ * The role a symbol plays in a React codebase, detected syntactically:
+ * - `component`: a capitalized function or class that renders JSX, is wrapped
+ *   in `memo`/`forwardRef`, or extends `Component`/`PureComponent`.
+ * - `hook`: a function whose name starts with `use` followed by an uppercase
+ *   letter or digit (the React hook naming convention).
+ * - `context`: a variable initialized with `createContext(...)`.
+ */
+export type ReactSymbolRole = "component" | "hook" | "context";
+
+/**
+ * React-specific metadata attached to a symbol by language plugins that
+ * understand JSX. Absent for symbols with no React role.
+ */
+export interface ReactSymbolInfo {
+  role: ReactSymbolRole;
+  /**
+   * Hooks called directly in this symbol's body, in first-call order and
+   * deduplicated. Includes hooks from outside the project (e.g. `useState`)
+   * that have no symbol of their own in the index.
+   */
+  hooks?: string[];
+}
+
+/**
  * A single symbol extracted from source code (function, class, interface, etc.).
  */
 export interface IndexedSymbol {
@@ -27,6 +51,8 @@ export interface IndexedSymbol {
   dependencies: string[];
   /** JSDoc, docstring, or other doc comment when present. */
   docComment?: string;
+  /** React role and hook usage, when the symbol is a component, hook, or context. */
+  react?: ReactSymbolInfo;
 }
 
 /**
@@ -37,7 +63,15 @@ export type DependencyEdgeKind =
   | "imports"
   | "extends"
   | "implements"
-  | "references";
+  | "references"
+  /** A component renders another component via JSX (`<Child />`). */
+  | "renders"
+  /** A function calls a hook defined in the project (`useAuth()`). Replaces `calls` for hook targets. */
+  | "uses_hook"
+  /** A component renders a context provider (`<AuthContext.Provider>` or `<AuthContext>`). */
+  | "provides"
+  /** A function reads a context (`useContext(AuthContext)` or `use(AuthContext)`). */
+  | "consumes";
 
 /**
  * A directed edge between two symbols in the dependency graph.

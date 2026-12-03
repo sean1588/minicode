@@ -102,6 +102,7 @@ export function buildSystemPrompt(ctx: SystemPromptContext): string {
   const hasReadSymbol = hasTool(tools, "read_symbol");
   const hasFindRefs = hasTool(tools, "find_references");
   const hasGetDeps = hasTool(tools, "get_dependencies");
+  const hasComponentTree = hasTool(tools, "get_component_tree");
   const hasSpecializedTools =
     hasReadSymbol || hasFindRefs || hasGetDeps || hasSearchCodeMap;
 
@@ -134,6 +135,11 @@ export function buildSystemPrompt(ctx: SystemPromptContext): string {
           ]
         : []),
       "- Use search only when you don't know the symbol name; once you find a symbol in the code map or search results, use read_symbol (not read_file) to read it.",
+      ...(hasComponentTree
+        ? [
+            "- For React UI work, use get_component_tree to see which components render which and the hooks/contexts each uses, instead of opening component files one by one.",
+          ]
+        : []),
       "- When tracing code: use get_dependencies to go inward (what does X call?), find_references to go outward (what calls X?).",
       ...(hasSearchCodeMap
         ? [

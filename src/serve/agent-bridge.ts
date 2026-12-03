@@ -756,6 +756,10 @@ export class AgentBridge {
       kind: string;
       filePath: string;
       exported: boolean;
+      /** React role (component, hook, context), when the symbol has one. */
+      role?: string;
+      /** Hooks called in the symbol's body (React components and hooks only). */
+      hooks?: string[];
     }> = [];
     for (const sym of this.projectIndex.symbols.values()) {
       nodes.push({
@@ -764,6 +768,8 @@ export class AgentBridge {
         kind: sym.kind,
         filePath: sym.filePath,
         exported: sym.exported,
+        ...(sym.react && { role: sym.react.role }),
+        ...(sym.react?.hooks && { hooks: sym.react.hooks }),
       });
     }
     const edges = this.projectIndex.dependencyEdges.map((e) => ({

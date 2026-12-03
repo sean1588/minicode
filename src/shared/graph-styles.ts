@@ -22,12 +22,31 @@ export const KIND_COLORS: Record<string, KindColor> = {
   method:    { border: '#7dcfff', bg: 'rgba(125,207,255,0.15)' },
 };
 
+export interface RoleStyle extends KindColor {
+  shape: string;
+  size: number;
+}
+
+/**
+ * React roles override the syntactic kind's look. Applied as `role-<role>`
+ * node classes so they never collide with kind classes.
+ */
+export const ROLE_STYLES: Record<string, RoleStyle> = {
+  component: { border: '#73daca', bg: 'rgba(115,218,202,0.15)', shape: 'roundrectangle', size: 24 },
+  hook:      { border: '#ff79c6', bg: 'rgba(255,121,198,0.15)', shape: 'ellipse', size: 18 },
+  context:   { border: '#a9b1d6', bg: 'rgba(169,177,214,0.15)', shape: 'diamond', size: 22 },
+};
+
 export const EDGE_STYLES: Record<string, EdgeStyle> = {
   calls:      { lineStyle: 'solid', opacity: 0.5, color: '#565f89', width: 1 },
   imports:    { lineStyle: 'dashed', opacity: 0.4, color: '#565f89', width: 1 },
   extends:    { lineStyle: 'solid', opacity: 0.7, color: '#bb9af7', width: 2 },
   implements: { lineStyle: 'dashed', opacity: 0.6, color: '#2ac3de', width: 1.5 },
   references: { lineStyle: 'dotted', opacity: 0.3, color: '#565f89', width: 1 },
+  renders:    { lineStyle: 'solid', opacity: 0.7, color: '#73daca', width: 1.5 },
+  uses_hook:  { lineStyle: 'dashed', opacity: 0.55, color: '#ff79c6', width: 1 },
+  provides:   { lineStyle: 'solid', opacity: 0.6, color: '#a9b1d6', width: 1.5 },
+  consumes:   { lineStyle: 'dotted', opacity: 0.6, color: '#a9b1d6', width: 1.5 },
 };
 
 export function buildStylesheet(): unknown[] {
@@ -72,6 +91,20 @@ export function buildStylesheet(): unknown[] {
         'color': colors.border,
         'border-color': colors.border,
         'background-color': colors.bg,
+      },
+    });
+  }
+
+  for (const [role, r] of Object.entries(ROLE_STYLES)) {
+    styles.push({
+      selector: `node.role-${role}`,
+      style: {
+        'color': r.border,
+        'border-color': r.border,
+        'background-color': r.bg,
+        'shape': r.shape,
+        'width': r.size,
+        'height': r.size,
       },
     });
   }

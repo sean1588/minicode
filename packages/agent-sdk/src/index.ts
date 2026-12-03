@@ -114,6 +114,8 @@ export type {
   IndexedSymbol,
   LanguagePlugin,
   ProjectIndex,
+  ReactSymbolInfo,
+  ReactSymbolRole,
   SymbolKind,
 } from "./indexer/types.js";
 

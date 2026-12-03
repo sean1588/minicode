@@ -1,4 +1,4 @@
-import { getSymbolDisplayName } from "./symbol-names.js";
+import { getSymbolDisplayName, getSymbolKindLabel } from "./symbol-names.js";
 import type { CodeMapResult, DependencyEdge, IndexedSymbol } from "./types.js";
 
 const DEFAULT_TOKEN_BUDGET = 1500;
@@ -16,7 +16,7 @@ function formatSymbol(
   if (isMethod) {
     return `${indent}  ${symbol.signature}`;
   }
-  return `${indent}${symbol.kind} ${getSymbolDisplayName(symbol)}\n${indent}  ${symbol.signature}`;
+  return `${indent}${getSymbolKindLabel(symbol)} ${getSymbolDisplayName(symbol)}\n${indent}  ${symbol.signature}`;
 }
 
 // Terser per-line format: "{indent}- {displayName} ({kind})". Roughly halves
@@ -26,7 +26,7 @@ function formatSymbol(
 // full format, matching the dynamic-prompt baseline with zero cache cost.
 // Opt out with MINICODE_CODE_MAP_FORMAT=full.
 function formatSymbolNamed(symbol: IndexedSymbol, indent: string): string {
-  return `${indent}- ${getSymbolDisplayName(symbol)} (${symbol.kind})`;
+  return `${indent}- ${getSymbolDisplayName(symbol)} (${getSymbolKindLabel(symbol)})`;
 }
 
 function selectFormatter(): typeof formatSymbol {
