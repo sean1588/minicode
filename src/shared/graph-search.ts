@@ -7,6 +7,8 @@ import {
 
 export interface GraphSearchNodeLike extends GraphSymbolNodeLike {
   kind?: string;
+  /** Framework role (e.g. component, hook); shown in place of kind. */
+  role?: string;
   filePath?: string;
   file?: string;
 }
@@ -116,7 +118,7 @@ export function buildGraphSearchResults({
         id,
         label: getGraphNodeLabel(node, id),
         subtitle: getGraphNodeFilePath(node),
-        kind: (node.kind || "symbol").toLowerCase(),
+        kind: (node.role || node.kind || "symbol").toLowerCase(),
       };
     });
 

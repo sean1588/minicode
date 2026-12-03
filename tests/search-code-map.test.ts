@@ -262,3 +262,18 @@ test("buildAmbiguityHint stays quiet when only methods accompany the noun (no st
   const matches = [makeSymbol("class"), makeSymbol("method")];
   assert.equal(buildAmbiguityHint(matches), "");
 });
+
+test("search_code_map kind filter also matches roles", async () => {
+  const fixture = path.resolve(import.meta.dirname, "..", "test-programs", "verify-index-react");
+  const tool = createSearchCodeMapTool(await buildProjectIndex(fixture));
+
+  const hooks = await tool.execute({ pattern: "use", kind: "hook" });
+  assert.match(hooks, /- useFetch \(hook\)/);
+  assert.ok(!hooks.includes("(component)"), "only hooks are listed");
+
+  const components = await tool.execute({ pattern: "Card", kind: "Component" });
+  assert.match(components, /- UserCard \(component\)/);
+
+  const functions = await tool.execute({ pattern: "useFetch", kind: "function" });
+  assert.match(functions, /- useFetch \(hook\)/, "the syntactic kind still matches");
+});

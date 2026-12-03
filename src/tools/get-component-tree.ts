@@ -3,6 +3,11 @@ import { expectOptionalNumber } from "@sean.holung/minicode-sdk";
 import { getSymbolDisplayName } from "../indexer/symbol-names.js";
 import type { DependencyEdge, IndexedSymbol, ProjectIndex } from "../indexer/types.js";
 import {
+  REACT_EDGE_KINDS,
+  findReactRootComponents,
+  hasReactStructure,
+} from "../shared/react-graph.js";
+import {
   formatAmbiguousSymbolMatches,
   resolveSymbolInput,
 } from "../shared/symbol-resolution.js";
@@ -12,20 +17,15 @@ const MAX_DEPTH = 10;
 const MAX_TREE_LINES = 150;
 const MAX_LISTED = 40;
 
-/** Whether the index holds any React components, hooks, or contexts. */
+/** Whether the index holds a React component or context (see hasReactStructure). */
 export function hasReactSymbols(projectIndex: ProjectIndex): boolean {
-  for (const symbol of projectIndex.symbols.values()) {
-    if (symbol.react) return true;
-  }
-  return false;
+  return hasReactStructure(projectIndex.symbols.values());
 }
 
 interface ReactEdgeIndex {
   outgoing: Map<string, DependencyEdge[]>;
   incoming: Map<string, DependencyEdge[]>;
 }
-
-const REACT_EDGE_KINDS = new Set(["renders", "uses_hook", "provides", "consumes"]);
 
 function buildReactEdgeIndex(edges: DependencyEdge[]): ReactEdgeIndex {
   const outgoing = new Map<string, DependencyEdge[]>();
@@ -52,6 +52,14 @@ function location(symbol: IndexedSymbol): string {
   return `${symbol.filePath}:${symbol.startLine}`;
 }
 
+/**
+ * Name without the disambiguation suffix ("Button", not "Button (component
+ * in src/a.tsx:3)"), for lines that print the location next to it anyway.
+ */
+function baseName(symbol: IndexedSymbol): string {
+  return symbol.originalQualifiedName ?? symbol.qualifiedName;
+}
+
 function nameOf(projectIndex: ProjectIndex, qualifiedName: string): string {
   const symbol = projectIndex.symbols.get(qualifiedName);
   return symbol ? getSymbolDisplayName(symbol) : qualifiedName;
@@ -68,7 +76,7 @@ function describeUsage(
   symbol: IndexedSymbol,
 ): string {
   const parts: string[] = [];
-  const hooks = symbol.react?.hooks ?? [];
+  const hooks = symbol.uses ?? [];
   if (hooks.length > 0) parts.push(`hooks: ${hooks.join(", ")}`);
   const provides = targetsOf(index, symbol.qualifiedName, "provides");
   if (provides.length > 0) parts.push(`provides: ${listNames(projectIndex, provides)}`);
@@ -84,6 +92,9 @@ function formatComponentTree(
   depth: number,
 ): string {
   const lines: string[] = [];
+  // Components whose children were listed. Only these are collapsed on a
+  // repeat visit; one cut off by the depth limit is expanded where it recurs
+  // at a shallower level.
   const expanded = new Set<string>();
   let truncated = false;
 
@@ -98,7 +109,7 @@ function formatComponentTree(
       lines.push(`${indent}- ${id}`);
       return;
     }
-    const label = `${indent}- ${getSymbolDisplayName(symbol)} (${location(symbol)})`;
+    const label = `${indent}- ${baseName(symbol)} (${location(symbol)})`;
     if (ancestors.has(id)) {
       lines.push(`${label} [recursive]`);
       return;
@@ -109,12 +120,12 @@ function formatComponentTree(
       return;
     }
     lines.push(`${label}${describeUsage(projectIndex, index, symbol)}`);
-    expanded.add(id);
     if (children.length === 0) return;
     if (level >= depth) {
       lines.push(`${indent}  … renders ${children.length} more (increase depth to expand)`);
       return;
     }
+    expanded.add(id);
     const nextAncestors = new Set(ancestors).add(id);
     for (const child of children) {
       visit(child, level + 1, nextAncestors);
@@ -142,11 +153,11 @@ function formatHook(
   index: ReactEdgeIndex,
   hook: IndexedSymbol,
 ): string {
-  const usedBy = sourcesOf(index, hook.qualifiedName, "uses_hook");
+  const usedBy = sourcesOf(index, hook.qualifiedName, "uses");
   const consumes = targetsOf(index, hook.qualifiedName, "consumes");
   return [
     `# Hook ${getSymbolDisplayName(hook)} (${location(hook)})`,
-    `Calls hooks: ${hook.react?.hooks?.join(", ") || "(none)"}`,
+    `Calls hooks: ${hook.uses?.join(", ") || "(none)"}`,
     `Consumes contexts: ${consumes.length > 0 ? listNames(projectIndex, consumes) : "(none)"}`,
     `Used by: ${usedBy.length > 0 ? listNames(projectIndex, usedBy) : "(no callers found in the project)"}`,
   ].join("\n");
@@ -166,36 +177,56 @@ function formatContext(
   ].join("\n");
 }
 
+function listSymbols(symbols: IndexedSymbol[], describe: (symbol: IndexedSymbol) => string = () => ""): string[] {
+  const lines = symbols
+    .slice(0, MAX_LISTED)
+    .map((symbol) => `- ${getSymbolDisplayName(symbol)} (${location(symbol)})${describe(symbol)}`);
+  if (symbols.length > MAX_LISTED) lines.push(`… and ${symbols.length - MAX_LISTED} more`);
+  return lines;
+}
+
 function formatOverview(projectIndex: ProjectIndex, index: ReactEdgeIndex): string {
-  const components: IndexedSymbol[] = [];
-  let hookCount = 0;
-  let contextCount = 0;
+  const byRole = new Map<string, IndexedSymbol[]>();
   for (const symbol of projectIndex.symbols.values()) {
-    if (symbol.react?.role === "component") components.push(symbol);
-    else if (symbol.react?.role === "hook") hookCount += 1;
-    else if (symbol.react?.role === "context") contextCount += 1;
+    if (!symbol.role) continue;
+    const list = byRole.get(symbol.role);
+    if (list) list.push(symbol); else byRole.set(symbol.role, [symbol]);
   }
+  const components = byRole.get("component") ?? [];
+  const hooks = byRole.get("hook") ?? [];
+  const contexts = byRole.get("context") ?? [];
+  const heading = `# React overview: ${components.length} components, ${hooks.length} hooks, ${contexts.length} contexts`;
+
   if (components.length === 0) {
-    return "No React components found in the project index.";
+    if (hooks.length === 0 && contexts.length === 0) {
+      return "No React components, hooks, or contexts found in the project index.";
+    }
+    return [
+      heading,
+      ...(contexts.length > 0 ? ["", "Contexts:", ...listSymbols(contexts)] : []),
+      ...(hooks.length > 0 ? ["", "Hooks:", ...listSymbols(hooks)] : []),
+      "",
+      "Call get_component_tree with a hook or context name to see who uses it.",
+    ].join("\n");
   }
 
-  const roots = components
-    .filter((c) => sourcesOf(index, c.qualifiedName, "renders").length === 0)
-    .sort((a, b) =>
-      targetsOf(index, b.qualifiedName, "renders").length -
-        targetsOf(index, a.qualifiedName, "renders").length ||
-      a.filePath.localeCompare(b.filePath),
-    );
-  const shown = roots.slice(0, MAX_LISTED);
-  const lines = shown.map((c) => {
-    const childCount = targetsOf(index, c.qualifiedName, "renders").length;
-    return `- ${getSymbolDisplayName(c)} (${location(c)}) — renders ${childCount}`;
-  });
-  if (roots.length > shown.length) {
-    lines.push(`… and ${roots.length - shown.length} more`);
-  }
+  const roleNodes = new Map(
+    [...projectIndex.symbols.values()].map((symbol) => [symbol.qualifiedName, symbol]),
+  );
+  const graphEdges = projectIndex.dependencyEdges.map((edge) => ({
+    source: edge.from,
+    target: edge.to,
+    kind: edge.kind,
+  }));
+  const roots = findReactRootComponents(roleNodes, graphEdges)
+    .map((id) => projectIndex.symbols.get(id))
+    .filter((symbol): symbol is IndexedSymbol => symbol !== undefined);
+  const lines = listSymbols(
+    roots,
+    (symbol) => ` — renders ${targetsOf(index, symbol.qualifiedName, "renders").length}`,
+  );
   return [
-    `# React overview: ${components.length} components, ${hookCount} hooks, ${contextCount} contexts`,
+    heading,
     "",
     "Root components (not rendered by any other component in the project):",
     ...lines,
@@ -245,7 +276,7 @@ export function createGetComponentTreeTool(
       }
       const symbol = resolution.symbol;
 
-      switch (symbol.react?.role) {
+      switch (symbol.role) {
         case "component":
           return formatComponentTree(projectIndex, index, symbol, depth);
         case "hook":

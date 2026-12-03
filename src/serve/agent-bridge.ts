@@ -33,7 +33,8 @@ import {
   loadSessionByLabel,
   saveSession,
 } from "../session/session-store.js";
-import { getSymbolDisplayName } from "../indexer/symbol-names.js";
+import { getSymbolDisplayName, getSymbolKindLabel } from "../indexer/symbol-names.js";
+import { createGetComponentTreeTool } from "../tools/get-component-tree.js";
 import type { ServerMessage } from "./types.js";
 
 export type UiListener = (msg: ServerMessage) => void;
@@ -297,6 +298,15 @@ export class AgentBridge {
    */
   setApiBypassForTesting(active: boolean): void {
     this.apiBypassDepth = active ? 1 : 0;
+  }
+
+  /**
+   * @internal
+   * Exposed for tests so index queries (getGraph, getSymbols, …) can be
+   * exercised without loading config or building an index from disk.
+   */
+  setProjectIndexForTesting(projectIndex: ProjectIndex): void {
+    this.projectIndex = projectIndex;
   }
 
   // ── File watcher for automatic reindexing ──
@@ -640,6 +650,15 @@ export class AgentBridge {
     return this.projectIndex !== undefined;
   }
 
+  /** get_component_tree output for MCP clients; undefined without an index. */
+  async getComponentTree(name?: string, depth?: number): Promise<string | undefined> {
+    if (!this.projectIndex) return undefined;
+    return createGetComponentTreeTool(this.projectIndex).execute({
+      ...(name !== undefined && { name }),
+      ...(depth !== undefined && { depth }),
+    });
+  }
+
   async refreshIndex(): Promise<boolean> {
     try {
       if (this.projectIndex) {
@@ -682,6 +701,7 @@ export class AgentBridge {
       endLine: number;
       signature: string;
       exported: boolean;
+      role?: string;
     }> = [];
     for (const sym of this.projectIndex.symbols.values()) {
       symbols.push({
@@ -693,6 +713,7 @@ export class AgentBridge {
         endLine: sym.endLine,
         signature: sym.signature,
         exported: sym.exported,
+        ...(sym.role && { role: sym.role }),
       });
     }
     return symbols;
@@ -756,10 +777,10 @@ export class AgentBridge {
       kind: string;
       filePath: string;
       exported: boolean;
-      /** React role (component, hook, context), when the symbol has one. */
+      /** Framework role (e.g. React component, hook, context), when the symbol has one. */
       role?: string;
-      /** Hooks called in the symbol's body (React components and hooks only). */
-      hooks?: string[];
+      /** Framework APIs the symbol uses, e.g. the hooks a React component calls. */
+      uses?: string[];
     }> = [];
     for (const sym of this.projectIndex.symbols.values()) {
       nodes.push({
@@ -768,8 +789,8 @@ export class AgentBridge {
         kind: sym.kind,
         filePath: sym.filePath,
         exported: sym.exported,
-        ...(sym.react && { role: sym.react.role }),
-        ...(sym.react?.hooks && { hooks: sym.react.hooks }),
+        ...(sym.role && { role: sym.role }),
+        ...(sym.uses && { uses: sym.uses }),
       });
     }
     const edges = this.projectIndex.dependencyEdges.map((e) => ({
@@ -862,7 +883,12 @@ export class AgentBridge {
     if (this.annotations.size === 0) return result;
     const inp = input as Record<string, unknown>;
 
-    if (toolName === "read_symbol" || toolName === "find_references" || toolName === "get_dependencies") {
+    if (
+      toolName === "read_symbol" ||
+      toolName === "find_references" ||
+      toolName === "get_dependencies" ||
+      toolName === "get_component_tree"
+    ) {
       const symName = (inp.name ?? inp.symbol ?? inp.query) as string | undefined;
       if (!symName) return result;
       // Try direct match, then resolve via index
@@ -921,7 +947,7 @@ export class AgentBridge {
     if (!sym) throw new Error(`Symbol "${name}" not found`);
 
     const explainAgent = this.createAgent(undefined, onEvent);
-    const prompt = `Explain "${sym.name}" (${sym.kind} in ${sym.filePath}).
+    const prompt = `Explain "${sym.name}" (${getSymbolKindLabel(sym)} in ${sym.filePath}).
 Use read_symbol, get_dependencies, find_references to gather context.
 Explain what it does, how it works, what depends on it, and key design decisions.
 Be concise but thorough.`;

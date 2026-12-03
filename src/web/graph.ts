@@ -22,13 +22,16 @@ import {
 } from '../shared/graph-search.ts';
 import {
   buildFileFocusedSelection,
+  buildGraphEdgeId,
   buildGraphEdgeIndex,
 } from '../shared/graph-selection.ts';
 import {
   buildReactSeedSelection,
   computeHierarchyLayout,
-  filterReactEdges,
-  isReactGraphNode,
+  hasReactStructure,
+  resolveHookChips,
+  selectReactEdges,
+  selectReactNodes,
 } from '../shared/react-graph.ts';
 import {
   compareGraphNodeIds,
@@ -87,10 +90,10 @@ interface GraphNode {
   exported?: boolean;
   startLine?: number;
   endLine?: number;
-  /** React role: component, hook, or context. */
+  /** Framework role, e.g. React component, hook, or context. */
   role?: string;
-  /** Hooks called in the symbol's body (React components and hooks). */
-  hooks?: string[];
+  /** Framework APIs used, e.g. the hooks a React component calls. */
+  uses?: string[];
 }
 
 interface GraphEdge {
@@ -125,7 +128,7 @@ interface RefreshGraphDataOptions {
 
 /**
  * `symbols`: the full dependency graph. `react`: only components, hooks and
- * contexts, connected by renders/uses_hook/provides/consumes edges and laid
+ * contexts, connected by renders/uses/provides/consumes edges and laid
  * out top-down as a hierarchy.
  */
 type GraphViewMode = 'symbols' | 'react';
@@ -133,15 +136,18 @@ type GraphViewMode = 'symbols' | 'react';
 let cy: CyInstance | null = null;
 const graphNodes = new Map<string, GraphNode>();
 let graphEdges: GraphEdge[] = [];
-let fileToSymbolIds = new Map<string, string[]>();
-// Adjacency index for the current view mode: node id → edges touching that
-// node (O(1) neighbor lookup). In React mode it only holds React edges.
-let edgeIndex = new Map<string, GraphEdge[]>();
 let viewMode: GraphViewMode = 'symbols';
+// What the current view mode shows, derived from the snapshot by
+// rebuildViewData(): its nodes, an adjacency index of its edges (node id →
+// edges touching that node, for O(1) neighbor lookup), its files, and its
+// search candidates in rank order.
+let viewNodes = new Map<string, GraphNode>();
+let edgeIndex = new Map<string, GraphEdge[]>();
+let fileToSymbolIds = new Map<string, string[]>();
+let viewSymbolIds: string[] = [];
 // Cap on nodes shown when React mode seeds the whole component hierarchy.
 const REACT_SEED_MAX_NODES = 150;
 const pinnedNames = new Set<string>();
-let allSymbolNames: string[] = [];
 let initialized = false;
 let analysisReport: StructuralAnalysisReport | null = null;
 let activeAnalysisFindingId: string | null = null;
@@ -150,7 +156,6 @@ const analysisExplanationCache = new Map<string, string>();
 let filePreviewModalInitialized = false;
 let latestFilePreviewRequestId = 0;
 let pendingGraphRefreshTimer: ReturnType<typeof setTimeout> | null = null;
-
 
 const LAYOUT_OPTIONS: Record<string, unknown> = {
   name: 'cose',
@@ -165,6 +170,38 @@ const LAYOUT_OPTIONS: Record<string, unknown> = {
   numIter: 300,
   fit: true,
   padding: 50,
+};
+
+/** Everything that differs between view modes. */
+interface GraphViewModeSpec {
+  /** The snapshot's nodes and edges this mode can show. */
+  select(): { nodes: Map<string, GraphNode>; edges: GraphEdge[] };
+  /** Fill an empty canvas. */
+  seed(): void;
+  layoutOptions(cyInst: CyInstance): Record<string, unknown>;
+  searchPlaceholder: string;
+}
+
+const VIEW_MODES: Record<GraphViewMode, GraphViewModeSpec> = {
+  symbols: {
+    select: () => ({ nodes: graphNodes, edges: graphEdges }),
+    seed: () => seedPinnedSymbolsOrOnboarding(
+      graphNodes.size === 0
+        ? 'No JavaScript or TypeScript symbols are indexed yet. Create a file, then refresh the graph.'
+        : undefined,
+    ),
+    layoutOptions: () => LAYOUT_OPTIONS,
+    searchPlaceholder: 'Search symbols or files...',
+  },
+  react: {
+    select: () => {
+      const nodes = selectReactNodes(graphNodes);
+      return { nodes, edges: selectReactEdges(graphEdges, nodes) };
+    },
+    seed: () => seedReactHierarchy(),
+    layoutOptions: (cyInst) => buildReactLayoutOptions(cyInst),
+    searchPlaceholder: 'Search components, hooks, contexts or files...',
+  },
 };
 
 // -- Public API --
@@ -261,6 +298,8 @@ export function highlightAgentActivity(symbolName: string): void {
     pulseDuration: 2000,
     animate: false,
     openDetail: true,
+    // The agent reading a plain function shouldn't pull the user out of React mode.
+    keepViewMode: true,
   });
 }
 
@@ -330,9 +369,7 @@ function applyGraphSnapshot(graphData: GraphResponse, focusData: FocusResponse):
     kind: (e.kind || e.type || 'references').toLowerCase(),
   })).filter((edge) => edge.source && edge.target);
   syncReactModeAvailability();
-  rebuildEdgeIndex();
-  fileToSymbolIds = buildGraphFileIndex(graphNodes);
-  allSymbolNames = Array.from(graphNodes.keys()).sort();
+  rebuildViewData();
 
   pinnedNames.clear();
   for (const pinned of focusData.pinned || []) {
@@ -366,12 +403,10 @@ function resetAnalysisForGraphRefresh(): void {
 function renderGraphAfterDataRefresh(previousVisibleIds: string[], preserveVisible: boolean): void {
   if (!cy) return;
 
-  cy.elements().remove();
-  document.getElementById('symbol-detail')?.classList.add('hidden');
-  syncDetailPanelLayout();
+  clearCanvas();
 
   const visibleIds = preserveVisible
-    ? [...new Set(previousVisibleIds)].filter((id) => graphNodes.has(id))
+    ? [...new Set(previousVisibleIds)].filter((id) => viewNodes.has(id))
     : [];
 
   for (const id of visibleIds) {
@@ -390,28 +425,22 @@ function renderGraphAfterDataRefresh(previousVisibleIds: string[], preserveVisib
 
 /** Seed an empty canvas for the current view mode. */
 function seedViewOrOnboarding(): void {
-  if (viewMode === 'react') {
-    seedReactHierarchy();
-    return;
-  }
-  seedPinnedSymbolsOrOnboarding(
-    graphNodes.size === 0
-      ? 'No JavaScript or TypeScript symbols are indexed yet. Create a file, then refresh the graph.'
-      : undefined,
-  );
+  VIEW_MODES[viewMode].seed();
 }
 
-function hasReactNodes(): boolean {
-  for (const node of graphNodes.values()) {
-    if (isReactGraphNode(node)) return true;
-  }
-  return false;
+/** Remove everything from the canvas, with the detail panel and notices. */
+function clearCanvas(): void {
+  if (!cy) return;
+  cy.elements().remove();
+  document.getElementById('symbol-detail')?.classList.add('hidden');
+  syncDetailPanelLayout();
+  clearGraphNotice();
 }
 
-/** Only offer React mode when the index holds React symbols. */
+/** Only offer React mode when the index holds a React component or context. */
 function syncReactModeAvailability(): void {
   const button = document.getElementById('graph-react-mode');
-  const available = hasReactNodes();
+  const available = hasReactStructure(graphNodes.values());
   button?.classList.toggle('hidden', !available);
   if (!available && viewMode === 'react') {
     viewMode = 'symbols';
@@ -426,31 +455,54 @@ function syncReactModeButton(): void {
   button.classList.toggle('active', active);
   button.setAttribute('aria-pressed', String(active));
   const searchInput = document.getElementById('graph-search') as HTMLInputElement | null;
-  if (searchInput) {
-    searchInput.placeholder = active
-      ? 'Search components, hooks, contexts or files...'
-      : 'Search symbols or files...';
-  }
+  if (searchInput) searchInput.placeholder = VIEW_MODES[viewMode].searchPlaceholder;
 }
 
-function rebuildEdgeIndex(): void {
-  edgeIndex = buildGraphEdgeIndex(viewMode === 'react' ? filterReactEdges(graphEdges) : graphEdges);
+/** Derive the current view mode's nodes, edge index, files, and search order. */
+function rebuildViewData(): void {
+  const { nodes, edges } = VIEW_MODES[viewMode].select();
+  viewNodes = nodes;
+  edgeIndex = buildGraphEdgeIndex(edges);
+  fileToSymbolIds = buildGraphFileIndex(nodes);
+  viewSymbolIds = [...nodes.keys()].sort().sort((a, b) => compareGraphNodeIds(a, b, graphNodes));
 }
 
-/** Whether a node may appear on the canvas in the current view mode. */
-function isVisibleInViewMode(node: GraphNode): boolean {
-  return viewMode !== 'react' || isReactGraphNode(node);
-}
-
-function setViewMode(mode: GraphViewMode): void {
+/**
+ * Switch modes and start from an empty canvas, seeded for the new mode
+ * unless the caller is about to show something itself.
+ */
+function setViewMode(mode: GraphViewMode, { seed = true }: { seed?: boolean } = {}): void {
   if (!cy || mode === viewMode) return;
   viewMode = mode;
   syncReactModeButton();
-  rebuildEdgeIndex();
-  cy.elements().remove();
-  document.getElementById('symbol-detail')?.classList.add('hidden');
-  syncDetailPanelLayout();
-  seedViewOrOnboarding();
+  rebuildViewData();
+  clearCanvas();
+  if (seed) seedViewOrOnboarding();
+}
+
+/**
+ * Make sure the view can show `ids` before navigating to them: following a
+ * link from React mode to a plain function (a dependency, an analysis
+ * finding) switches to the full symbol view instead of doing nothing.
+ */
+function ensureViewShows(ids: readonly string[]): void {
+  if (ids.every((id) => viewNodes.has(id) || !graphNodes.has(id))) return;
+  setViewMode('symbols', { seed: false });
+}
+
+/** A one-line notice over the canvas, e.g. that a view was capped. */
+function showGraphNotice(text: string): void {
+  const cyEl = document.getElementById('cy');
+  if (!cyEl) return;
+  clearGraphNotice();
+  const notice = document.createElement('div');
+  notice.className = 'graph-notice';
+  notice.textContent = text;
+  cyEl.appendChild(notice);
+}
+
+function clearGraphNotice(): void {
+  document.querySelector('#cy .graph-notice')?.remove();
 }
 
 /** Fill the canvas with the component hierarchy, walked down from root components. */
@@ -476,7 +528,9 @@ function seedReactHierarchy(): void {
     addEdgeToGraph(edge);
   }
   if (selection.truncated) {
-    console.info(`[graph] React view shows the first ${REACT_SEED_MAX_NODES} React symbols; double-click nodes to expand further.`);
+    showGraphNotice(
+      `Showing ${selection.nodeIds.length} of ${viewNodes.size} React symbols, top of the hierarchy first. Double-click a node to expand it, or search for one.`,
+    );
   }
   refreshAnalysisGraphState();
   runLayout();
@@ -568,9 +622,7 @@ function focusFileInGraph(filePath: string): void {
     fileIndex: fileToSymbolIds,
     edgeIndex,
   });
-  cy.elements().remove();
-  document.getElementById('symbol-detail')?.classList.add('hidden');
-  syncDetailPanelLayout();
+  clearCanvas();
 
   if (selection.nodeIds.length === 0) {
     const cyEl = document.getElementById('cy');
@@ -690,6 +742,11 @@ interface FocusSymbolOptions {
   zoom?: number;
   flashDuration?: number;
   openDetail?: boolean;
+  /**
+   * Stay in the current view mode, skipping symbols it doesn't show, rather
+   * than switching to the symbol view (for focus the user didn't ask for).
+   */
+  keepViewMode?: boolean;
 }
 
 async function focusSymbolInGraph(symbolId: string, options: FocusSymbolOptions = {}): Promise<void> {
@@ -716,9 +773,15 @@ async function focusSymbolsInGraph(symbolIds: string[], options: FocusSymbolOpti
     zoom = 1.2,
     flashDuration = 1200,
     openDetail = false,
+    keepViewMode = false,
   } = options;
 
-  const uniqueIds = [...new Set(symbolIds)];
+  let uniqueIds = [...new Set(symbolIds)];
+  if (keepViewMode) {
+    uniqueIds = uniqueIds.filter((id) => viewNodes.has(id));
+  } else {
+    ensureViewShows(uniqueIds);
+  }
   let addedNodes = false;
   for (const symbolId of uniqueIds) {
     const beforeNodeCount = cy.nodes().length;
@@ -773,7 +836,7 @@ function addNodeToGraph(id: string): void {
   removeOnboardingHint();
 
   const nodeData = graphNodes.get(id);
-  if (!nodeData || !isVisibleInViewMode(nodeData)) return;
+  if (!nodeData) return;
 
   const kind = (nodeData.kind || 'function').toLowerCase();
   const role = nodeData.role || '';
@@ -792,7 +855,7 @@ function addNodeToGraph(id: string): void {
       startLine: nodeData.startLine,
       endLine: nodeData.endLine,
       role,
-      hooks: nodeData.hooks || [],
+      uses: nodeData.uses || [],
     },
     classes: [
       kind,
@@ -804,7 +867,7 @@ function addNodeToGraph(id: string): void {
 
 function addEdgeToGraph(edge: GraphEdge): void {
   if (!cy) return;
-  const edgeId = `${edge.source}->${edge.target}:${edge.kind}`;
+  const edgeId = buildGraphEdgeId(edge);
   if (cy.getElementById(edgeId).length > 0) return;
   if (cy.getElementById(edge.source).length === 0) return;
   if (cy.getElementById(edge.target).length === 0) return;
@@ -822,11 +885,7 @@ function addEdgeToGraph(edge: GraphEdge): void {
 
 function runLayout(): void {
   if (!cy || cy.nodes().length === 0) return;
-  if (viewMode === 'react') {
-    cy.layout(buildReactLayoutOptions(cy)).run();
-    return;
-  }
-  cy.layout(LAYOUT_OPTIONS).run();
+  cy.layout(VIEW_MODES[viewMode].layoutOptions(cy)).run();
 }
 
 /**
@@ -841,7 +900,7 @@ function buildReactLayoutOptions(cyInst: CyInstance): Record<string, unknown> {
   for (const id of visibleIds) {
     for (const edge of edgeIndex.get(id) || []) {
       if (visible.has(edge.source) && visible.has(edge.target)) {
-        visibleEdges.set(`${edge.source}->${edge.target}:${edge.kind}`, edge);
+        visibleEdges.set(buildGraphEdgeId(edge), edge);
       }
     }
   }
@@ -1205,6 +1264,7 @@ async function selectAnalysisFinding(findingId: string): Promise<void> {
   if (!analysisReport || !cy) return;
   const finding = analysisReport.findings.find((item) => item.id === findingId);
   if (!finding) return;
+  ensureViewShows(finding.symbols);
 
   const beforeNodeCount = cy.nodes().length;
   for (const symbol of finding.symbols) {
@@ -1333,7 +1393,7 @@ function connectExistingNodes(): void {
   for (const id of nodeIds) {
     const edges = edgeIndex.get(id) || [];
     for (const edge of edges) {
-      const edgeId = `${edge.source}->${edge.target}:${edge.kind}`;
+      const edgeId = buildGraphEdgeId(edge);
       if (visited.has(edgeId)) continue;
       visited.add(edgeId);
       if (nodeIds.has(edge.source) && nodeIds.has(edge.target)) {
@@ -1352,7 +1412,7 @@ async function showDetail(node: CyCollection, detailEl: HTMLElement): Promise<vo
     file: node.data('file') as string,
     startLine: node.data('startLine') as number | undefined,
     role: (node.data('role') as string | undefined) || '',
-    hooks: (node.data('hooks') as string[] | undefined) || [],
+    uses: (node.data('uses') as string[] | undefined) || [],
   };
   const isPinned = pinnedNames.has(data.qualifiedName);
   // React role (component/hook/context) is more telling than the syntactic kind.
@@ -1377,14 +1437,13 @@ async function showDetail(node: CyCollection, detailEl: HTMLElement): Promise<vo
   html += `<button class="detail-explain-btn header-btn" data-name="${escapeHtml(data.qualifiedName)}">Explain</button>`;
   html += `</div>`;
 
-  if (data.hooks.length > 0) {
+  if (data.uses.length > 0) {
     // Hooks defined in the project are clickable; external ones (useState, …) are plain chips.
-    const chips = data.hooks.map((hook) => {
-      const target = resolveGraphNodeIds(graphNodes, hook).find((id) => graphNodes.get(id)?.role === 'hook');
-      return target
-        ? `<a class="detail-link detail-hook-chip project-hook" data-target="${escapeHtml(target)}">${escapeHtml(hook)}</a>`
-        : `<span class="detail-hook-chip">${escapeHtml(hook)}</span>`;
-    }).join('');
+    const hookColor = ROLE_STYLES.hook?.border ?? '#565f89';
+    const chips = resolveHookChips(data.qualifiedName, data.uses, graphEdges).map((chip) => chip.target
+      ? `<a class="detail-link detail-hook-chip project-hook" style="color:${hookColor};border-color:${hookColor}66" data-target="${escapeHtml(chip.target)}">${escapeHtml(chip.name)}</a>`
+      : `<span class="detail-hook-chip">${escapeHtml(chip.name)}</span>`,
+    ).join('');
     html += `<div class="detail-section" id="detail-hooks"><div class="detail-section-title">Hooks used</div><div class="detail-hook-list">${chips}</div></div>`;
   }
 
@@ -1568,6 +1627,7 @@ function bindDetailLinks(detailEl: HTMLElement, selector: string): void {
   detailEl.querySelectorAll(selector).forEach((link) => {
     link.addEventListener('click', () => {
       const target = (link as HTMLElement).dataset.target || '';
+      ensureViewShows([target]);
       expandNodeAndLayout(target);
       if (!cy) return;
       const targetNode = cy.getElementById(target);
@@ -1687,7 +1747,7 @@ function setupToolbar(): void {
     dropdown.innerHTML = results.map((result) => {
       const kindColor = result.type === 'file'
         ? 'var(--accent)'
-        : (KIND_COLORS[result.kind] ? KIND_COLORS[result.kind]!.border : '#565f89');
+        : (ROLE_STYLES[result.kind] ?? KIND_COLORS[result.kind])?.border ?? '#565f89';
       return `<div class="search-result" data-id="${escapeHtml(result.id)}" data-type="${result.type}">
         <div class="search-result-body">
           <span class="search-result-name">${escapeHtml(result.label)}</span>
@@ -1722,15 +1782,11 @@ function setupToolbar(): void {
   }
 
   function updateDropdownResults(): void {
-    // Rank symbols from the latest graph snapshot so new files appear after refresh.
-    // React mode only offers symbols it can show (components, hooks, contexts).
-    const candidates = viewMode === 'react'
-      ? allSymbolNames.filter((id) => isReactGraphNode(graphNodes.get(id)))
-      : allSymbolNames.slice();
-    const rankedSymbols = candidates.sort((a, b) => compareGraphNodeIds(a, b, graphNodes));
+    // Candidates come from the latest snapshot, so new files appear after a
+    // refresh, and only include what the current view mode can show.
     const results = buildGraphSearchResults({
       query: searchInput.value,
-      symbolIds: rankedSymbols,
+      symbolIds: viewSymbolIds,
       nodes: graphNodes,
       fileIndex: fileToSymbolIds,
     });
@@ -1796,9 +1852,7 @@ function setupToolbar(): void {
 
   clearBtn.addEventListener('click', () => {
     if (!cy) return;
-    cy.elements().remove();
-    document.getElementById('symbol-detail')!.classList.add('hidden');
-    syncDetailPanelLayout();
+    clearCanvas();
     const cyEl = document.getElementById('cy');
     if (cyEl) showOnboardingHint(cyEl);
     refreshAnalysisGraphState();

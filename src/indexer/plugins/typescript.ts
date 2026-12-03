@@ -7,8 +7,17 @@ import type {
   DependencyEdgeKind,
   IndexedSymbol,
   LanguagePlugin,
-  ReactSymbolRole,
+  SymbolKind,
+  SymbolRole,
 } from "../types.js";
+import {
+  detectClassRole,
+  detectFunctionRole,
+  isCreateContextCall,
+  linkReactNode,
+  unwrapComponentWrapper,
+  type SymbolRoleInfo,
+} from "./react.js";
 
 const EXTENSIONS = [".ts", ".tsx", ".js", ".jsx"];
 
@@ -38,17 +47,17 @@ function extractSignature(
       return node.body.getStart(sourceFile);
     }
     if (ts.isClassDeclaration(node) || ts.isClassExpression(node)) {
-      const text = sourceText.slice(node.getStart(), node.getEnd());
-      const braceIdx = text.indexOf("{");
-      return braceIdx >= 0 ? node.getStart() + braceIdx : null;
+      // The class body's `{` sits right before its members. Searching the
+      // text for the first `{` would stop inside type arguments instead
+      // (`extends Component<{ title: string }>`).
+      return node.members.pos - 1;
     }
     return null;
   };
 
   const sigEnd = getSigEnd();
   if (sigEnd !== null) {
-    const sig = sourceText.slice(node.getStart(), sigEnd).trim();
-    return sig.endsWith(")") ? sig : sig;
+    return sourceText.slice(node.getStart(sourceFile), sigEnd).trim();
   }
 
   return fullText;
@@ -58,13 +67,15 @@ const MAX_INLINE_EXPRESSION_SIGNATURE = 120;
 
 /**
  * Signature for `const name = <function>` declarations, including functions
- * wrapped in calls such as `memo(...)` or `forwardRef(...)`. Stops at the
- * function body so multi-line bodies (typically React components) don't end
- * up in the code map. Short single-line expression bodies are kept whole.
+ * wrapped in `memo(...)`/`forwardRef(...)` (`wrapperDepth` calls deep). Stops
+ * at the function body so multi-line bodies (typically React components)
+ * don't end up in the code map, and closes the wrapper calls it cut through.
+ * Short single-line expression bodies are kept whole.
  */
 function extractVariableFunctionSignature(
   decl: ts.VariableDeclaration,
   fn: ts.ArrowFunction | ts.FunctionExpression,
+  wrapperDepth: number,
   sourceFile: ts.SourceFile,
 ): string {
   const fullText = decl.getText(sourceFile);
@@ -78,130 +89,12 @@ function extractVariableFunctionSignature(
   const head = sourceFile.text
     .slice(decl.getStart(sourceFile), fn.body.getStart(sourceFile))
     .trim();
-  return ts.isBlock(fn.body) ? head : `${head} …`;
+  const elided = ts.isBlock(fn.body) && wrapperDepth === 0 ? "" : " …";
+  return `${head}${elided}${")".repeat(wrapperDepth)}`;
 }
 
-// -- React detection (syntax-only) --
-
-const COMPONENT_WRAPPERS = new Set(["memo", "forwardRef"]);
-const COMPONENT_BASE_CLASSES = new Set(["Component", "PureComponent"]);
-const CONTEXT_READERS = new Set(["useContext", "use"]);
-
-/** React's hook naming rule: `use` followed by an uppercase letter or digit. */
-export function isHookName(name: string): boolean {
-  return /^use[A-Z0-9]/.test(name);
-}
-
-function isComponentName(name: string): boolean {
-  return /^[A-Z]/.test(name);
-}
-
-/**
- * Name of the function being called, for `foo(...)` and `React.foo(...)`.
- * Returns undefined for other callee shapes (`a.b.c()`, `fn()()`, ...).
- */
-function getCalleeName(expr: ts.LeftHandSideExpression): string | undefined {
-  if (ts.isIdentifier(expr)) return expr.text;
-  if (
-    ts.isPropertyAccessExpression(expr) &&
-    ts.isIdentifier(expr.expression) &&
-    expr.expression.text === "React"
-  ) {
-    return expr.name.text;
-  }
-  return undefined;
-}
-
-/**
- * Unwrap `memo(...)`, `forwardRef(...)` and nested combinations
- * (`memo(forwardRef(...))`, `React.memo(...)`) down to the inner function.
- */
-function unwrapComponentWrapper(
-  expr: ts.Expression,
-): ts.ArrowFunction | ts.FunctionExpression | undefined {
-  let current: ts.Expression = expr;
-  let wrapped = false;
-  while (ts.isCallExpression(current)) {
-    const callee = getCalleeName(current.expression);
-    const firstArg = current.arguments[0];
-    if (!callee || !COMPONENT_WRAPPERS.has(callee) || !firstArg) return undefined;
-    wrapped = true;
-    current = firstArg;
-  }
-  if (!wrapped) return undefined;
-  return ts.isArrowFunction(current) || ts.isFunctionExpression(current)
-    ? current
-    : undefined;
-}
-
-function isCreateContextCall(expr: ts.Expression): boolean {
-  return ts.isCallExpression(expr) && getCalleeName(expr.expression) === "createContext";
-}
-
-function containsJsx(node: ts.Node): boolean {
-  if (
-    ts.isJsxElement(node) ||
-    ts.isJsxSelfClosingElement(node) ||
-    ts.isJsxFragment(node)
-  ) {
-    return true;
-  }
-  return ts.forEachChild(node, containsJsx) ?? false;
-}
-
-/** Hook names called anywhere in `node`, in first-call order, deduplicated. */
-function collectHookCalls(node: ts.Node): string[] {
-  const hooks: string[] = [];
-  const seen = new Set<string>();
-  function walk(n: ts.Node): void {
-    if (ts.isCallExpression(n)) {
-      const name = getCalleeName(n.expression);
-      if (name && (isHookName(name) || name === "use") && !seen.has(name)) {
-        seen.add(name);
-        hooks.push(name);
-      }
-    }
-    ts.forEachChild(n, walk);
-  }
-  walk(node);
-  return hooks;
-}
-
-function isComponentClass(node: ts.ClassLikeDeclaration): boolean {
-  for (const clause of node.heritageClauses ?? []) {
-    if (clause.token !== ts.SyntaxKind.ExtendsKeyword) continue;
-    for (const type of clause.types) {
-      const expr = type.expression;
-      const base = ts.isIdentifier(expr)
-        ? expr.text
-        : ts.isPropertyAccessExpression(expr)
-          ? expr.name.text
-          : undefined;
-      if (base && COMPONENT_BASE_CLASSES.has(base)) return true;
-    }
-  }
-  return false;
-}
-
-/**
- * React metadata for a function-like symbol: a hook if it follows the hook
- * naming rule, a component if it is capitalized and either renders JSX or
- * is wrapped in `memo`/`forwardRef`.
- */
-function detectFunctionReactInfo(
-  name: string,
-  fn: ts.Node,
-  wrapped: boolean,
-): IndexedSymbol["react"] {
-  if (isHookName(name)) {
-    const hooks = collectHookCalls(fn);
-    return hooks.length > 0 ? { role: "hook", hooks } : { role: "hook" };
-  }
-  if (isComponentName(name) && (wrapped || containsJsx(fn))) {
-    const hooks = collectHookCalls(fn);
-    return hooks.length > 0 ? { role: "component", hooks } : { role: "component" };
-  }
-  return undefined;
+function firstLine(node: ts.Node, sourceFile: ts.SourceFile): string {
+  return node.getText(sourceFile).split("\n")[0] ?? "";
 }
 
 function isExported(node: ts.Declaration): boolean {
@@ -225,6 +118,66 @@ function extractJSDoc(node: ts.Node, sourceFile: ts.SourceFile): string | undefi
     .replace(/^\s*\*\s?/gm, "")
     .trim();
   return cleaned.length > 0 ? cleaned : undefined;
+}
+
+function isFunctionExpressionLike(
+  node: ts.Expression,
+): node is ts.ArrowFunction | ts.FunctionExpression {
+  return ts.isArrowFunction(node) || ts.isFunctionExpression(node);
+}
+
+// -- Import bindings (for resolving which same-named symbol a file means) --
+
+interface ImportBinding {
+  /** Project-relative path of the imported module. */
+  file: string;
+  /** Name exported by that module; undefined for default imports. */
+  importedName?: string;
+}
+
+const MODULE_SUFFIXES = ["", ".ts", ".tsx", ".js", ".jsx", "/index.ts", "/index.tsx", "/index.js", "/index.jsx"];
+
+/** Resolve a relative module specifier to a project file, or undefined. */
+function resolveModuleFile(
+  fromFile: string,
+  specifier: string,
+  projectFiles: ReadonlyMap<string, string>,
+): string | undefined {
+  if (!specifier.startsWith(".")) return undefined;
+  const base = path.posix.join(path.posix.dirname(fromFile.replace(/\\/g, "/")), specifier);
+  // NodeNext-style imports name the emitted file: "./foo.js" for foo.ts.
+  const stems = [base, base.replace(/\.[cm]?jsx?$/, "")];
+  for (const stem of stems) {
+    for (const suffix of MODULE_SUFFIXES) {
+      if (projectFiles.has(stem + suffix)) return stem + suffix;
+    }
+  }
+  return undefined;
+}
+
+/** Local name → imported module and name, for relative imports in a file. */
+function collectImportBindings(
+  sourceFile: ts.SourceFile,
+  filePath: string,
+  projectFiles: ReadonlyMap<string, string>,
+): Map<string, ImportBinding> {
+  const bindings = new Map<string, ImportBinding>();
+  for (const statement of sourceFile.statements) {
+    if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier)) continue;
+    const file = resolveModuleFile(filePath, statement.moduleSpecifier.text, projectFiles);
+    const clause = statement.importClause;
+    if (!file || !clause) continue;
+    if (clause.name) bindings.set(clause.name.text, { file });
+    if (clause.namedBindings && ts.isNamedImports(clause.namedBindings)) {
+      for (const element of clause.namedBindings.elements) {
+        bindings.set(element.name.text, {
+          file,
+          importedName: (element.propertyName ?? element.name).text,
+        });
+      }
+    }
+  }
+  return bindings;
 }
 
 function createPlugin() {
@@ -251,24 +204,116 @@ function createPlugin() {
       const symbols: IndexedSymbol[] = [];
       let currentClass: string | null = null;
 
+      /** Record a symbol spanning `node`; branches only state what differs. */
+      function addSymbol(
+        node: ts.Node,
+        fields: {
+          name: string;
+          qualifiedName?: string;
+          kind: SymbolKind;
+          signature: string;
+          exported: boolean;
+          docNode?: ts.Node;
+          role?: SymbolRoleInfo | undefined;
+        },
+      ): void {
+        const doc = extractJSDoc(fields.docNode ?? node, sourceFile);
+        symbols.push({
+          name: fields.name,
+          qualifiedName: fields.qualifiedName ?? fields.name,
+          kind: fields.kind,
+          filePath,
+          startLine: getLine(sourceFile, node.getStart(sourceFile)),
+          endLine: getLine(sourceFile, node.getEnd()),
+          signature: fields.signature,
+          exported: fields.exported,
+          dependencies: [],
+          ...(doc && { docComment: doc }),
+          ...fields.role,
+        });
+      }
+
+      function visitClass(
+        node: ts.ClassLikeDeclaration,
+        span: ts.Node,
+        name: string,
+        exported: boolean,
+        docNode?: ts.Node,
+      ): void {
+        addSymbol(span, {
+          name,
+          kind: "class",
+          signature: extractSignature(node, sourceFile),
+          exported,
+          ...(docNode && { docNode }),
+          role: detectClassRole(node),
+        });
+        const prevClass = currentClass;
+        currentClass = name;
+        ts.forEachChild(node, visit);
+        currentClass = prevClass;
+      }
+
+      function visitVariableStatement(node: ts.VariableStatement): void {
+        const exported =
+          node.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword) ?? false;
+        for (const decl of node.declarationList.declarations) {
+          const init = decl.initializer;
+          if (!ts.isIdentifier(decl.name) || !init) continue;
+          const name = decl.name.text;
+          const common = { name, exported, docNode: node };
+
+          if (ts.isClassExpression(init)) {
+            visitClass(init, decl, name, exported, node);
+            continue;
+          }
+
+          // `memo(...)`/`forwardRef(...)`; other call wrappers (`styled.div`,
+          // `debounce(fn)`) are not functions this plugin indexes.
+          const wrapper = unwrapComponentWrapper(init);
+          const fn = isFunctionExpressionLike(init)
+            ? init
+            : wrapper && isFunctionExpressionLike(wrapper.inner)
+              ? wrapper.inner
+              : undefined;
+
+          if (fn) {
+            const wrapperDepth = fn === init ? 0 : wrapper?.depth ?? 0;
+            addSymbol(decl, {
+              ...common,
+              kind: "function",
+              signature: extractVariableFunctionSignature(decl, fn, wrapperDepth, sourceFile),
+              role: detectFunctionRole(name, fn, wrapperDepth > 0),
+            });
+          } else if (wrapper) {
+            // `memo(Impl)`: a component that renders the wrapped one.
+            addSymbol(decl, {
+              ...common,
+              kind: "variable",
+              signature: firstLine(decl, sourceFile),
+              role: { role: "component" },
+            });
+          } else if (isCreateContextCall(init)) {
+            addSymbol(decl, {
+              ...common,
+              kind: "variable",
+              signature: firstLine(decl, sourceFile),
+              role: { role: "context" },
+            });
+          }
+        }
+      }
+
       function visit(node: ts.Node): void {
         if (ts.isFunctionDeclaration(node) && node.name) {
           const name = node.name.getText(sourceFile);
-          const qualifiedName = currentClass ? `${currentClass}.${name}` : name;
-          const doc = extractJSDoc(node, sourceFile);
-          const react = currentClass ? undefined : detectFunctionReactInfo(name, node, false);
-          symbols.push({
+          addSymbol(node, {
             name,
-            qualifiedName,
+            qualifiedName: currentClass ? `${currentClass}.${name}` : name,
             kind: "function",
-            filePath,
-            startLine: getLine(sourceFile, node.getStart(sourceFile)),
-            endLine: getLine(sourceFile, node.getEnd()),
             signature: extractSignature(node, sourceFile),
             exported: isExported(node),
-            dependencies: [],
-            ...(doc && { docComment: doc }),
-            ...(react && { react }),
+            role: currentClass ? undefined : detectFunctionRole(name, node, false),
           });
           return;
         }
@@ -277,45 +322,22 @@ function createPlugin() {
           (ts.isClassDeclaration(node) || ts.isClassExpression(node)) &&
           node.name
         ) {
-          const name = node.name.getText(sourceFile);
-          const prevClass = currentClass;
-          currentClass = name;
-          const doc = extractJSDoc(node, sourceFile);
-          const isComponent = isComponentClass(node);
-          symbols.push({
-            name,
-            qualifiedName: name,
-            kind: "class",
-            filePath,
-            startLine: getLine(sourceFile, node.getStart(sourceFile)),
-            endLine: getLine(sourceFile, node.getEnd()),
-            signature: extractSignature(node, sourceFile),
-            exported: ts.isClassDeclaration(node) ? isExported(node) : false,
-            dependencies: [],
-            ...(doc && { docComment: doc }),
-            ...(isComponent && { react: { role: "component" as const } }),
-          });
-          ts.forEachChild(node, visit);
-          currentClass = prevClass;
+          visitClass(
+            node,
+            node,
+            node.name.getText(sourceFile),
+            ts.isClassDeclaration(node) ? isExported(node) : false,
+          );
           return;
         }
 
         if (ts.isConstructorDeclaration(node)) {
-          const qualifiedName = currentClass
-            ? `${currentClass}.constructor`
-            : "constructor";
-          const doc = extractJSDoc(node, sourceFile);
-          symbols.push({
+          addSymbol(node, {
             name: "constructor",
-            qualifiedName,
+            qualifiedName: currentClass ? `${currentClass}.constructor` : "constructor",
             kind: "method",
-            filePath,
-            startLine: getLine(sourceFile, node.getStart(sourceFile)),
-            endLine: getLine(sourceFile, node.getEnd()),
             signature: extractSignature(node, sourceFile),
             exported: false,
-            dependencies: [],
-            ...(doc && { docComment: doc }),
           });
           return;
         }
@@ -325,130 +347,40 @@ function createPlugin() {
             ts.isComputedPropertyName(node.name)
               ? "[computed]"
               : node.name.getText(sourceFile);
-          const qualifiedName = currentClass ? `${currentClass}.${name}` : name;
-          const doc = extractJSDoc(node, sourceFile);
-          symbols.push({
+          addSymbol(node, {
             name,
-            qualifiedName,
+            qualifiedName: currentClass ? `${currentClass}.${name}` : name,
             kind: "method",
-            filePath,
-            startLine: getLine(sourceFile, node.getStart(sourceFile)),
-            endLine: getLine(sourceFile, node.getEnd()),
             signature: extractSignature(node, sourceFile),
             exported: false,
-            dependencies: [],
-            ...(doc && { docComment: doc }),
           });
           return;
         }
 
         if (ts.isInterfaceDeclaration(node) && node.name) {
           const name = node.name.getText(sourceFile);
-          const doc = extractJSDoc(node, sourceFile);
-          symbols.push({
+          addSymbol(node, {
             name,
-            qualifiedName: name,
             kind: "interface",
-            filePath,
-            startLine: getLine(sourceFile, node.getStart(sourceFile)),
-            endLine: getLine(sourceFile, node.getEnd()),
-            signature: node.getText(sourceFile).split("\n")[0] ?? `interface ${name}`,
+            signature: firstLine(node, sourceFile) || `interface ${name}`,
             exported: isExported(node),
-            dependencies: [],
-            ...(doc && { docComment: doc }),
           });
           return;
         }
 
         if (ts.isTypeAliasDeclaration(node) && node.name) {
           const name = node.name.getText(sourceFile);
-          const doc = extractJSDoc(node, sourceFile);
-          symbols.push({
+          addSymbol(node, {
             name,
-            qualifiedName: name,
             kind: "type",
-            filePath,
-            startLine: getLine(sourceFile, node.getStart(sourceFile)),
-            endLine: getLine(sourceFile, node.getEnd()),
-            signature: node.getText(sourceFile).split("\n")[0] ?? `type ${name}`,
+            signature: firstLine(node, sourceFile) || `type ${name}`,
             exported: isExported(node),
-            dependencies: [],
-            ...(doc && { docComment: doc }),
           });
           return;
         }
 
         if (ts.isVariableStatement(node)) {
-          const exported =
-            node.modifiers?.some(
-              (m) => m.kind === ts.SyntaxKind.ExportKeyword,
-            ) ?? false;
-          const doc = extractJSDoc(node, sourceFile);
-          for (const decl of node.declarationList.declarations) {
-            const init = decl.initializer;
-            if (!ts.isIdentifier(decl.name) || !init) continue;
-
-            const wrappedFn = unwrapComponentWrapper(init);
-            const fn = ts.isArrowFunction(init) || ts.isFunctionExpression(init)
-              ? init
-              : wrappedFn;
-
-            if (fn) {
-              const name = decl.name.getText(sourceFile);
-              // Calls that wrap something other than memo/forwardRef (e.g.
-              // `styled.div(...)`, `debounce(fn)`) never reach here: `fn` is
-              // only set for bare functions or recognized component wrappers.
-              const react = detectFunctionReactInfo(name, fn, fn === wrappedFn);
-              symbols.push({
-                name,
-                qualifiedName: name,
-                kind: "function",
-                filePath,
-                startLine: getLine(sourceFile, decl.getStart(sourceFile)),
-                endLine: getLine(sourceFile, decl.getEnd()),
-                signature: extractVariableFunctionSignature(decl, fn, sourceFile),
-                exported,
-                dependencies: [],
-                ...(doc && { docComment: doc }),
-                ...(react && { react }),
-              });
-            } else if (ts.isClassExpression(init)) {
-              const name = decl.name.getText(sourceFile);
-              const prevClass = currentClass;
-              currentClass = name;
-              const isComponent = isComponentClass(init);
-              symbols.push({
-                name,
-                qualifiedName: name,
-                kind: "class",
-                filePath,
-                startLine: getLine(sourceFile, decl.getStart(sourceFile)),
-                endLine: getLine(sourceFile, decl.getEnd()),
-                signature: extractSignature(init, sourceFile),
-                exported,
-                dependencies: [],
-                ...(doc && { docComment: doc }),
-                ...(isComponent && { react: { role: "component" as const } }),
-              });
-              ts.forEachChild(init, visit);
-              currentClass = prevClass;
-            } else if (isCreateContextCall(init)) {
-              const name = decl.name.getText(sourceFile);
-              symbols.push({
-                name,
-                qualifiedName: name,
-                kind: "variable",
-                filePath,
-                startLine: getLine(sourceFile, decl.getStart(sourceFile)),
-                endLine: getLine(sourceFile, decl.getEnd()),
-                signature: decl.getText(sourceFile).split("\n")[0] ?? name,
-                exported,
-                dependencies: [],
-                ...(doc && { docComment: doc }),
-                react: { role: "context" },
-              });
-            }
-          }
+          visitVariableStatement(node);
           return;
         }
 
@@ -504,16 +436,37 @@ function createPlugin() {
         }
       }
 
-      function resolveCandidates(
-        rawName: string,
-        filePath?: string,
-        kinds?: IndexedSymbol["kind"][],
-      ): IndexedSymbol[] {
+      type TargetFilter = (symbol: IndexedSymbol) => boolean;
+      const ofKinds = (...kinds: SymbolKind[]): TargetFilter =>
+        (symbol) => kinds.includes(symbol.kind);
+      const withRole = (role: SymbolRole): TargetFilter =>
+        (symbol) => symbol.role === role;
+
+      function resolveCandidates(rawName: string, filePath?: string): IndexedSymbol[] {
         const matches = symbolsByLookup.get(rawName) ?? [];
-        return matches.filter((symbol) =>
-          (filePath === undefined || symbol.filePath === filePath) &&
-          (kinds === undefined || kinds.includes(symbol.kind)),
-        );
+        return filePath === undefined
+          ? matches
+          : matches.filter((symbol) => symbol.filePath === filePath);
+      }
+
+      // Import bindings of the file being visited, so a reference resolves to
+      // the symbol the file imports rather than every symbol with that name.
+      let currentImports = new Map<string, ImportBinding>();
+
+      /**
+       * Targets for a reference to `rawTo` from `filePath`, most specific
+       * first: a symbol in the same file, else the one the file imports under
+       * that name, else every accepted symbol with that name.
+       */
+      function resolveTargets(rawTo: string, filePath: string, accept: TargetFilter): IndexedSymbol[] {
+        const sameFile = resolveCandidates(rawTo, filePath).filter(accept);
+        if (sameFile.length > 0) return sameFile;
+        const binding = currentImports.get(rawTo);
+        if (binding) {
+          const imported = resolveCandidates(binding.importedName ?? rawTo, binding.file).filter(accept);
+          if (imported.length > 0) return imported;
+        }
+        return resolveCandidates(rawTo).filter(accept);
       }
 
       function addResolvedEdges(
@@ -521,28 +474,27 @@ function createPlugin() {
         rawTo: string,
         kind: DependencyEdgeKind,
         filePath: string,
-        targetKinds?: IndexedSymbol["kind"][],
+        accept: TargetFilter,
       ): void {
-        const fromMatches = resolveCandidates(rawFrom, filePath);
-        const sameFileTargets = resolveCandidates(rawTo, filePath, targetKinds);
-        const toMatches = sameFileTargets.length > 0
-          ? sameFileTargets
-          : resolveCandidates(rawTo, undefined, targetKinds);
-        for (const fromSymbol of fromMatches) {
+        const toMatches = resolveTargets(rawTo, filePath, accept);
+        if (toMatches.length === 0) return;
+        for (const fromSymbol of resolveCandidates(rawFrom, filePath)) {
           for (const toSymbol of toMatches) {
             addEdge(fromSymbol.qualifiedName, toSymbol.qualifiedName, kind);
           }
         }
       }
 
+      const typeTargets = ofKinds("type", "interface", "class");
+
       function collectTypeRefs(node: ts.Node, from: string, filePath: string): void {
         if (ts.isTypeReferenceNode(node)) {
           const name = node.typeName.getText();
-          addResolvedEdges(from, name, "references", filePath, ["type", "interface", "class"]);
+          addResolvedEdges(from, name, "references", filePath, typeTargets);
           if (ts.isQualifiedName(node.typeName)) {
             const left = node.typeName.left;
             if (ts.isIdentifier(left)) {
-              addResolvedEdges(from, left.getText(), "references", filePath, ["type", "interface", "class"]);
+              addResolvedEdges(from, left.getText(), "references", filePath, typeTargets);
             }
           }
         }
@@ -550,53 +502,9 @@ function createPlugin() {
       }
 
       /**
-       * Like addResolvedEdges, but only links to targets with the given
-       * React role (same-file targets preferred, as elsewhere).
-       */
-      function addReactEdges(
-        rawFrom: string,
-        rawTo: string,
-        kind: DependencyEdgeKind,
-        filePath: string,
-        targetRole: ReactSymbolRole,
-      ): void {
-        const hasRole = (symbol: IndexedSymbol): boolean => symbol.react?.role === targetRole;
-        const fromMatches = resolveCandidates(rawFrom, filePath);
-        const sameFileTargets = resolveCandidates(rawTo, filePath).filter(hasRole);
-        const toMatches = sameFileTargets.length > 0
-          ? sameFileTargets
-          : resolveCandidates(rawTo).filter(hasRole);
-        for (const fromSymbol of fromMatches) {
-          for (const toSymbol of toMatches) {
-            addEdge(fromSymbol.qualifiedName, toSymbol.qualifiedName, kind);
-          }
-        }
-      }
-
-      /** Edges for a JSX tag (`<Foo>`, `<Ctx.Provider>`, `<Ctx>`) or `createElement(Foo)`. */
-      function addJsxTagEdges(tag: ts.Node, from: string, filePath: string): void {
-        if (ts.isIdentifier(tag)) {
-          // Lowercase tags are intrinsic elements (<div>), not components.
-          if (!isComponentName(tag.text)) return;
-          addReactEdges(from, tag.text, "renders", filePath, "component");
-          // React 19 lets a context be rendered directly as its provider.
-          addReactEdges(from, tag.text, "provides", filePath, "context");
-          return;
-        }
-        if (ts.isPropertyAccessExpression(tag) && ts.isIdentifier(tag.expression)) {
-          const member = tag.name.text;
-          if (member === "Provider") {
-            addReactEdges(from, tag.expression.text, "provides", filePath, "context");
-          } else if (member === "Consumer") {
-            addReactEdges(from, tag.expression.text, "consumes", filePath, "context");
-          }
-        }
-      }
-
-      /**
-       * Collect call, hook, context and JSX edges from `node`. `renderFrom`
-       * is the symbol JSX edges are attributed to; it differs from `from`
-       * inside class components, where JSX in `render()` belongs to the class.
+       * Collect call edges plus React edges (see linkReactNode) from `node`.
+       * `renderFrom` receives element edges: the class itself inside class
+       * components, otherwise `from`.
        */
       function collectCalls(
         node: ts.Node,
@@ -604,40 +512,22 @@ function createPlugin() {
         filePath: string,
         renderFrom: string = from,
       ): void {
-        if (ts.isCallExpression(node)) {
-          const expr = node.expression;
-          if (ts.isIdentifier(expr)) {
-            if (isHookName(expr.text)) {
-              addReactEdges(from, expr.text, "uses_hook", filePath, "hook");
-            } else {
-              addResolvedEdges(from, expr.getText(), "calls", filePath, ["function", "class", "variable"]);
-            }
-          }
-          const callee = getCalleeName(expr);
-          const firstArg = node.arguments[0];
-          if (callee && firstArg && ts.isIdentifier(firstArg)) {
-            if (CONTEXT_READERS.has(callee)) {
-              addReactEdges(from, firstArg.text, "consumes", filePath, "context");
-            } else if (callee === "createElement") {
-              addJsxTagEdges(firstArg, renderFrom, filePath);
-            }
-          }
+        const link = (linkFrom: string, to: string, kind: DependencyEdgeKind, role: SymbolRole): void =>
+          addResolvedEdges(linkFrom, to, kind, filePath, withRole(role));
+        const isHookCall = linkReactNode(node, from, renderFrom, link);
+
+        if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && !isHookCall) {
+          addResolvedEdges(from, node.expression.text, "calls", filePath, ofKinds("function", "class", "variable"));
         }
-        if (ts.isNewExpression(node)) {
-          const expr = node.expression;
-          if (ts.isIdentifier(expr)) {
-            addResolvedEdges(from, expr.getText(), "calls", filePath, ["class", "function"]);
-          }
-        }
-        if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
-          addJsxTagEdges(node.tagName, renderFrom, filePath);
+        if (ts.isNewExpression(node) && ts.isIdentifier(node.expression)) {
+          addResolvedEdges(from, node.expression.text, "calls", filePath, ofKinds("class", "function"));
         }
         ts.forEachChild(node, (n) => collectCalls(n, from, filePath, renderFrom));
       }
 
       function isComponentClassSymbol(name: string, filePath: string): boolean {
-        return resolveCandidates(name, filePath, ["class"])
-          .some((symbol) => symbol.react?.role === "component");
+        return resolveCandidates(name, filePath)
+          .some((symbol) => symbol.kind === "class" && symbol.role === "component");
       }
 
       for (const [filePath, content] of projectFiles) {
@@ -648,10 +538,11 @@ function createPlugin() {
           ts.ScriptTarget.Latest,
           true,
         );
+        currentImports = collectImportBindings(sourceFile, filePath, projectFiles);
 
         let currentClass: string | null = null;
-        // Set while inside a class component, so JSX rendered from its
-        // methods (usually `render()`) is attributed to the class itself.
+        // Set while inside a class component, so elements created by its
+        // methods and property initializers belong to the class itself.
         let currentRenderOwner: string | null = null;
 
         function visitClassNode(
@@ -677,7 +568,7 @@ function createPlugin() {
                   clause.token === ts.SyntaxKind.ExtendsKeyword
                     ? "extends"
                     : "implements";
-                addResolvedEdges(name, target, kind, filePath, ["class", "interface"]);
+                addResolvedEdges(name, target, kind, filePath, ofKinds("class", "interface"));
               }
             }
           }
@@ -719,6 +610,13 @@ function createPlugin() {
             return;
           }
 
+          // Class component fields like `renderHeader = () => <Header />`
+          // are not symbols; attribute what they do to the component.
+          if (ts.isPropertyDeclaration(node) && node.initializer && currentRenderOwner) {
+            collectCalls(node.initializer, currentRenderOwner, filePath);
+            return;
+          }
+
           if (ts.isFunctionDeclaration(node) && node.name) {
             const name = node.name.getText(sourceFile);
             const from = currentClass ? `${currentClass}.${name}` : name;
@@ -733,24 +631,23 @@ function createPlugin() {
             for (const decl of node.declarationList.declarations) {
               const init = decl.initializer;
               if (!ts.isIdentifier(decl.name) || !init) continue;
+              const name = decl.name.text;
 
-              if (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) {
-                const name = decl.name.getText(sourceFile);
-                if (resolveCandidates(name, filePath).length > 0) {
-                  collectTypeRefs(decl, name, filePath);
-                  collectCalls(decl, name, filePath);
-                }
-              } else if (ts.isClassExpression(init)) {
-                const name = decl.name.getText(sourceFile);
+              if (ts.isClassExpression(init)) {
                 visitClassNode(init, name);
-              } else {
-                // memo/forwardRef-wrapped components and createContext()
-                // variables: only indexed ones resolve, other calls are skipped.
-                const name = decl.name.getText(sourceFile);
-                if (resolveCandidates(name, filePath).length > 0) {
-                  collectTypeRefs(decl, name, filePath);
-                  collectCalls(decl, name, filePath);
-                }
+                continue;
+              }
+              // Same initializer shapes indexFile turns into symbols; any
+              // other variable (e.g. `const Status = makeEnum()` beside
+              // `type Status`) must not borrow a same-named symbol's edges.
+              const wrapper = unwrapComponentWrapper(init);
+              if (!isFunctionExpressionLike(init) && !wrapper && !isCreateContextCall(init)) continue;
+              if (resolveCandidates(name, filePath).length === 0) continue;
+
+              collectTypeRefs(decl, name, filePath);
+              collectCalls(decl, name, filePath);
+              if (wrapper && ts.isIdentifier(wrapper.inner)) {
+                addResolvedEdges(name, wrapper.inner.text, "renders", filePath, withRole("component"));
               }
             }
             return;

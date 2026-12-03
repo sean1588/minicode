@@ -760,6 +760,13 @@ h1 .logo-glyph svg {
 }
 .graph-onboarding-title { font-size: 14px; font-weight: 600; opacity: 0.45; }
 .graph-onboarding-subtitle { font-size: 12px; opacity: 0.35; line-height: 1.5; }
+.graph-notice {
+  position: absolute; top: 8px; left: 50%; transform: translateX(-50%); z-index: 10;
+  pointer-events: none; max-width: calc(100% - 16px);
+  padding: 3px 10px; border: 1px solid var(--border); border-radius: 99px;
+  background: var(--bg);
+  font-size: 11px; color: var(--text-dim); text-align: center;
+}
 
 /* ── Analysis panel ──────────────────────────────────────────────────── */
 #analysis-panel {
@@ -1181,7 +1188,6 @@ footer {
   border: 1px solid var(--border);
   color: var(--text-dim);
 }
-.detail-hook-chip.project-hook { color: #ff79c6; border-color: rgba(255,121,198,0.4); }
 
 .detail-kind-badge {
   font-size: 10px;

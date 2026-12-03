@@ -114,9 +114,8 @@ export type {
   IndexedSymbol,
   LanguagePlugin,
   ProjectIndex,
-  ReactSymbolInfo,
-  ReactSymbolRole,
   SymbolKind,
+  SymbolRole,
 } from "./indexer/types.js";
 
 // MCP client integration

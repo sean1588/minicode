@@ -116,7 +116,7 @@ export function createSearchCodeMapTool(
         kind: {
           type: "string",
           description:
-            "Optional filter by symbol kind: function, class, interface, type, variable, method.",
+            "Optional filter by symbol kind (function, class, interface, type, variable, method) or role (component, hook, context).",
         },
         limit: {
           type: "number",
@@ -152,6 +152,7 @@ export function createSearchCodeMapTool(
             name: getSymbolDisplayName(sym),
             qualifiedName: sym.qualifiedName,
             kind: sym.kind,
+            role: sym.role,
             filePath: sym.filePath,
             startLine: sym.startLine,
             exported: sym.exported,

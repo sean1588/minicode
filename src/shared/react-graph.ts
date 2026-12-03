@@ -6,27 +6,90 @@ import type { GraphSelectionEdgeLike } from './graph-selection.js';
 
 export const REACT_EDGE_KINDS: ReadonlySet<string> = new Set([
   'renders',
-  'uses_hook',
+  'uses',
   'provides',
   'consumes',
 ]);
 
 export interface ReactGraphNodeLike {
-  role?: string;
-  filePath?: string;
+  role?: string | undefined;
 }
 
 export function isReactGraphNode(node: ReactGraphNodeLike | undefined): boolean {
   return Boolean(node?.role);
 }
 
+/**
+ * Whether a project has React structure worth a dedicated view or tool: a
+ * component or a context. Hooks alone don't count, since any `useX` function
+ * gets the hook role (e.g. Vue composables) without React being involved.
+ */
+export function hasReactStructure(nodes: Iterable<ReactGraphNodeLike>): boolean {
+  for (const node of nodes) {
+    if (node.role === 'component' || node.role === 'context') return true;
+  }
+  return false;
+}
+
 export function filterReactEdges<T extends GraphSelectionEdgeLike>(edges: readonly T[]): T[] {
   return edges.filter((edge) => REACT_EDGE_KINDS.has(edge.kind));
 }
 
+/** The nodes React mode shows: those with a role. */
+export function selectReactNodes<N extends ReactGraphNodeLike>(
+  nodes: ReadonlyMap<string, N>,
+): Map<string, N> {
+  return new Map([...nodes].filter(([, node]) => isReactGraphNode(node)));
+}
+
+/**
+ * The edges React mode shows: React edge kinds whose two ends are React
+ * nodes (so a lowercase `renderRow` helper's renders edge is left out).
+ */
+export function selectReactEdges<T extends GraphSelectionEdgeLike>(
+  edges: readonly T[],
+  nodes: ReadonlyMap<string, ReactGraphNodeLike>,
+): T[] {
+  return filterReactEdges(edges).filter(
+    (edge) => isReactGraphNode(nodes.get(edge.source)) && isReactGraphNode(nodes.get(edge.target)),
+  );
+}
+
+export interface HookChip {
+  /** Hook name as called, e.g. `useAuth` or `useState`. */
+  name: string;
+  /** Graph node id of the project hook it resolved to, if any. */
+  target?: string;
+}
+
+/**
+ * Chips for the hooks a symbol uses. A name links to the hook node the
+ * indexer resolved it to (the symbol's `uses` edge), so a project with two
+ * `useAuth` hooks links to the one actually called; React's own hooks and
+ * other unresolved names stay plain.
+ */
+export function resolveHookChips<T extends GraphSelectionEdgeLike>(
+  nodeId: string,
+  uses: readonly string[],
+  edges: readonly T[],
+): HookChip[] {
+  const targets = new Map<string, string>();
+  for (const edge of edges) {
+    if (edge.source !== nodeId || edge.kind !== 'uses') continue;
+    // Disambiguated ids look like `useAuth#function@src/a.ts:3`.
+    const name = edge.target.split('#')[0] ?? edge.target;
+    if (!targets.has(name)) targets.set(name, edge.target);
+  }
+  return uses.map((name) => {
+    const target = targets.get(name);
+    return target ? { name, target } : { name };
+  });
+}
+
 /**
  * Components that no other component renders: the tops of the component
- * hierarchy. Sorted by how many components they render (largest trees first),
+ * hierarchy. Renders from non-components (e.g. a `renderRow` helper) don't
+ * count. Sorted by how many components they render (largest trees first),
  * then by id for stable output.
  */
 export function findReactRootComponents<T extends GraphSelectionEdgeLike>(
@@ -36,7 +99,7 @@ export function findReactRootComponents<T extends GraphSelectionEdgeLike>(
   const rendered = new Set<string>();
   const childCounts = new Map<string, number>();
   for (const edge of edges) {
-    if (edge.kind !== 'renders') continue;
+    if (edge.kind !== 'renders' || nodes.get(edge.source)?.role !== 'component') continue;
     rendered.add(edge.target);
     childCounts.set(edge.source, (childCounts.get(edge.source) ?? 0) + 1);
   }
@@ -72,9 +135,7 @@ export function buildReactSeedSelection<T extends GraphSelectionEdgeLike>({
   edges: readonly T[];
   maxNodes: number;
 }): ReactSeedSelection<T> {
-  const reactEdges = filterReactEdges(edges).filter(
-    (edge) => isReactGraphNode(nodes.get(edge.source)) && isReactGraphNode(nodes.get(edge.target)),
-  );
+  const reactEdges = selectReactEdges(edges, nodes);
   const outgoing = new Map<string, T[]>();
   for (const edge of reactEdges) {
     const list = outgoing.get(edge.source);

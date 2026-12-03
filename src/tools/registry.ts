@@ -38,8 +38,9 @@ async function reindexBestEffort(
  * when a ProjectIndex is available.
  *
  * Set `MINICODE_TOOL_PROFILE=file-search-only` (or pass it via the env to a
- * benchmark run) to omit the five graph-aware tools (`read_symbol`,
- * `find_references`, `get_dependencies`, `find_path`, `search_code_map`).
+ * benchmark run) to omit the graph-aware tools (`read_symbol`,
+ * `find_references`, `get_dependencies`, `find_path`, `search_code_map`,
+ * and `get_component_tree` in React projects).
  * The code map remains in the system prompt — only the interactive tools
  * are gated. This is the right shape for an `all-tools` vs.
  * `file-search-only` ablation per `benchmarks/STRATEGY.md`.
@@ -85,8 +86,9 @@ export function createToolRegistry(
     tools.splice(3, 0, createGetDependenciesTool(projectIndex));
     tools.splice(4, 0, createFindPathTool(projectIndex));
     tools.splice(5, 0, createSearchCodeMapTool(projectIndex));
-    // React-only tool: registered when the index already holds components,
-    // hooks, or contexts, so non-React projects don't pay for its schema.
+    // React-only tool, registered when the startup index holds a component or
+    // context so other projects don't pay for its schema. A project that
+    // gains its first component mid-session gets the tool next session.
     if (hasReactSymbols(projectIndex)) {
       tools.splice(6, 0, createGetComponentTreeTool(projectIndex));
     }

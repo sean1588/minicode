@@ -83,3 +83,20 @@ test("buildGraphSearchResults returns default file suggestions for short queries
   assert.equal(results[2]?.type, "file");
   assert.equal(results[2]?.id, "src/review.ts");
 });
+
+test("buildGraphSearchResults labels symbols with their role when they have one", () => {
+  const nodes = new Map([
+    ["Header", { name: "Header", qualifiedName: "Header", kind: "function", role: "component", filePath: "src/Header.tsx" }],
+    ["helper", { name: "helper", qualifiedName: "helper", kind: "function", filePath: "src/Header.tsx" }],
+  ]);
+  const results = buildGraphSearchResults({
+    query: "e",
+    symbolIds: [...nodes.keys()],
+    nodes,
+    fileIndex: buildGraphFileIndex(nodes),
+  });
+  assert.deepEqual(
+    results.filter((r) => r.type === "symbol").map((r) => r.kind),
+    ["component", "function"],
+  );
+});

@@ -1,13 +1,16 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { ROLE_STYLES, buildStylesheet } from '../src/shared/graph-styles.js';
 import {
   buildReactSeedSelection,
   computeHierarchyLayout,
   filterReactEdges,
   findReactRootComponents,
+  hasReactStructure,
   isReactGraphNode,
+  resolveHookChips,
+  selectReactEdges,
+  selectReactNodes,
 } from '../src/shared/react-graph.js';
 
 interface Edge { source: string; target: string; kind: string }
@@ -26,7 +29,7 @@ const nodes = new Map<string, { role?: string }>([
 const edges: Edge[] = [
   { source: 'App', target: 'Layout', kind: 'renders' },
   { source: 'Layout', target: 'Header', kind: 'renders' },
-  { source: 'Header', target: 'useAuth', kind: 'uses_hook' },
+  { source: 'Header', target: 'useAuth', kind: 'uses' },
   { source: 'useAuth', target: 'AuthContext', kind: 'consumes' },
   { source: 'App', target: 'AuthContext', kind: 'provides' },
   { source: 'Header', target: 'formatDate', kind: 'calls' },
@@ -43,12 +46,45 @@ describe('react graph helpers', () => {
   it('keeps only React edge kinds', () => {
     assert.deepEqual(
       filterReactEdges(edges).map((e) => e.kind),
-      ['renders', 'renders', 'uses_hook', 'consumes', 'provides', 'renders'],
+      ['renders', 'renders', 'uses', 'consumes', 'provides', 'renders'],
     );
   });
 
   it('finds root components, largest trees first', () => {
     assert.deepEqual(findReactRootComponents(nodes, edges), ['App', 'Orphan']);
+  });
+
+  it('ignores renders from non-components when finding roots', () => {
+    const withHelper = new Map([...nodes, ['renderRow', {}]]);
+    const helperEdges = [...edges, { source: 'renderRow', target: 'Orphan', kind: 'renders' }];
+    assert.deepEqual(findReactRootComponents(withHelper, helperEdges), ['App', 'Orphan']);
+  });
+
+  it('needs a component or context to count as React structure', () => {
+    assert.equal(hasReactStructure([{ role: 'hook' }, {}]), false);
+    assert.equal(hasReactStructure([{ role: 'context' }]), true);
+    assert.equal(hasReactStructure(nodes.values()), true);
+  });
+
+  it('selects React nodes and only the React edges between them', () => {
+    const reactNodes = selectReactNodes(nodes);
+    assert.ok(!reactNodes.has('formatDate'));
+    assert.equal(reactNodes.size, 7);
+    const selected = selectReactEdges(edges, reactNodes);
+    assert.ok(!selected.some((e) => e.target === 'formatDate'), 'renders edge to a plain function dropped');
+    assert.equal(selected.length, 5);
+  });
+
+  it('links hook chips to the hook each name resolved to', () => {
+    const chips = resolveHookChips('Header', ['useState', 'useAuth'], [
+      { source: 'Header', target: 'useAuth#function@src/b.ts:1', kind: 'uses' },
+      { source: 'Other', target: 'useAuth#function@src/a.ts:1', kind: 'uses' },
+      { source: 'Header', target: 'useState', kind: 'calls' },
+    ]);
+    assert.deepEqual(chips, [
+      { name: 'useState' },
+      { name: 'useAuth', target: 'useAuth#function@src/b.ts:1' },
+    ]);
   });
 
   it('seeds the whole hierarchy and isolated React symbols, never plain symbols', () => {
@@ -82,7 +118,7 @@ describe('computeHierarchyLayout', () => {
     // Avatar is rendered at two depths; it must sit below its deepest parent.
     { source: 'Header', target: 'Avatar', kind: 'renders' },
     { source: 'Card', target: 'Avatar', kind: 'renders' },
-    { source: 'Card', target: 'useThing', kind: 'uses_hook' },
+    { source: 'Card', target: 'useThing', kind: 'uses' },
   ];
   const ids = ['App', 'Header', 'Page', 'Card', 'Avatar', 'useThing'];
 
@@ -104,6 +140,17 @@ describe('computeHierarchyLayout', () => {
     assert.equal(Math.abs(positions.get('Header')!.x - positions.get('Page')!.x), 100);
   });
 
+  it('orders a layer by the position of its parents', () => {
+    const positions = computeHierarchyLayout(['App', 'Left', 'Right', 'UnderRight', 'UnderLeft'], [
+      { source: 'App', target: 'Left', kind: 'renders' },
+      { source: 'App', target: 'Right', kind: 'renders' },
+      { source: 'Right', target: 'UnderRight', kind: 'renders' },
+      { source: 'Left', target: 'UnderLeft', kind: 'renders' },
+    ]);
+    assert.ok(positions.get('Left')!.x < positions.get('Right')!.x);
+    assert.ok(positions.get('UnderLeft')!.x < positions.get('UnderRight')!.x, 'no crossing');
+  });
+
   it('survives cycles and ignores edges to nodes outside the view', () => {
     const positions = computeHierarchyLayout(['A', 'B'], [
       { source: 'A', target: 'B', kind: 'renders' },
@@ -113,30 +160,5 @@ describe('computeHierarchyLayout', () => {
     ]);
     assert.equal(positions.size, 2);
     assert.ok(positions.get('A')!.y < positions.get('B')!.y);
-  });
-});
-
-describe('react graph styles', () => {
-  const styles = buildStylesheet() as Array<{ selector: string; style: Record<string, unknown> }>;
-
-  it('styles each React role with its own shape and color', () => {
-    for (const [role, roleStyle] of Object.entries(ROLE_STYLES)) {
-      const entry = styles.find((s) => s.selector === `node.role-${role}`);
-      assert.ok(entry, `style for node.role-${role} should exist`);
-      assert.equal(entry.style['shape'], roleStyle.shape);
-      assert.equal(entry.style['border-color'], roleStyle.border);
-    }
-  });
-
-  it('places role styles after kind styles so roles win', () => {
-    const kindIndex = styles.findIndex((s) => s.selector === 'node.function');
-    const roleIndex = styles.findIndex((s) => s.selector === 'node.role-component');
-    assert.ok(roleIndex > kindIndex);
-  });
-
-  it('styles the React edge kinds', () => {
-    for (const kind of ['renders', 'uses_hook', 'provides', 'consumes']) {
-      assert.ok(styles.some((s) => s.selector === `edge.${kind}`), `edge.${kind}`);
-    }
   });
 });

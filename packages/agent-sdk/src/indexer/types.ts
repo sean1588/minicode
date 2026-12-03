@@ -10,28 +10,12 @@ export type SymbolKind =
   | "method";
 
 /**
- * The role a symbol plays in a React codebase, detected syntactically:
- * - `component`: a capitalized function or class that renders JSX, is wrapped
- *   in `memo`/`forwardRef`, or extends `Component`/`PureComponent`.
- * - `hook`: a function whose name starts with `use` followed by an uppercase
- *   letter or digit (the React hook naming convention).
- * - `context`: a variable initialized with `createContext(...)`.
+ * A framework-level role a language plugin may assign on top of the
+ * syntactic `kind`. Plugins define their own vocabulary; the built-in
+ * TypeScript plugin emits `component`, `hook` and `context` for React code.
+ * Consumers treat unknown roles as display labels.
  */
-export type ReactSymbolRole = "component" | "hook" | "context";
-
-/**
- * React-specific metadata attached to a symbol by language plugins that
- * understand JSX. Absent for symbols with no React role.
- */
-export interface ReactSymbolInfo {
-  role: ReactSymbolRole;
-  /**
-   * Hooks called directly in this symbol's body, in first-call order and
-   * deduplicated. Includes hooks from outside the project (e.g. `useState`)
-   * that have no symbol of their own in the index.
-   */
-  hooks?: string[];
-}
+export type SymbolRole = "component" | "hook" | "context" | (string & {});
 
 /**
  * A single symbol extracted from source code (function, class, interface, etc.).
@@ -51,8 +35,17 @@ export interface IndexedSymbol {
   dependencies: string[];
   /** JSDoc, docstring, or other doc comment when present. */
   docComment?: string;
-  /** React role and hook usage, when the symbol is a component, hook, or context. */
-  react?: ReactSymbolInfo;
+  /**
+   * Framework role (see SymbolRole), when the plugin detects one. Shown in
+   * place of `kind` in agent-facing output (e.g. `- Header (component)`).
+   */
+  role?: SymbolRole;
+  /**
+   * Named framework APIs this symbol uses, in first-use order, including ones
+   * with no symbol in the index. For React: the hooks it calls (`useState`,
+   * `useAuth`, ...). Project-defined targets are also linked by `uses` edges.
+   */
+  uses?: string[];
 }
 
 /**
@@ -64,13 +57,13 @@ export type DependencyEdgeKind =
   | "extends"
   | "implements"
   | "references"
-  /** A component renders another component via JSX (`<Child />`). */
+  /** UI composition: a component renders another (React: `<Child />`, `createElement(Child)`). */
   | "renders"
-  /** A function calls a hook defined in the project (`useAuth()`). Replaces `calls` for hook targets. */
-  | "uses_hook"
-  /** A component renders a context provider (`<AuthContext.Provider>` or `<AuthContext>`). */
+  /** A framework-level use, replacing `calls` for such targets (React: calling a project hook, `useAuth()`). */
+  | "uses"
+  /** A symbol makes a shared value available to its subtree (React: `<AuthContext.Provider>`, `<AuthContext>`). */
   | "provides"
-  /** A function reads a context (`useContext(AuthContext)` or `use(AuthContext)`). */
+  /** A symbol reads a provided value (React: `useContext(AuthContext)`, `use(AuthContext)`). */
   | "consumes";
 
 /**

@@ -28,8 +28,9 @@ export interface RoleStyle extends KindColor {
 }
 
 /**
- * React roles override the syntactic kind's look. Applied as `role-<role>`
- * node classes so they never collide with kind classes.
+ * Framework roles (React's component, hook, context) override the syntactic
+ * kind's look. Applied as `role-<role>` node classes so they never collide
+ * with kind classes.
  */
 export const ROLE_STYLES: Record<string, RoleStyle> = {
   component: { border: '#73daca', bg: 'rgba(115,218,202,0.15)', shape: 'roundrectangle', size: 24 },
@@ -44,7 +45,7 @@ export const EDGE_STYLES: Record<string, EdgeStyle> = {
   implements: { lineStyle: 'dashed', opacity: 0.6, color: '#2ac3de', width: 1.5 },
   references: { lineStyle: 'dotted', opacity: 0.3, color: '#565f89', width: 1 },
   renders:    { lineStyle: 'solid', opacity: 0.7, color: '#73daca', width: 1.5 },
-  uses_hook:  { lineStyle: 'dashed', opacity: 0.55, color: '#ff79c6', width: 1 },
+  uses:       { lineStyle: 'dashed', opacity: 0.55, color: '#ff79c6', width: 1 },
   provides:   { lineStyle: 'solid', opacity: 0.6, color: '#a9b1d6', width: 1.5 },
   consumes:   { lineStyle: 'dotted', opacity: 0.6, color: '#a9b1d6', width: 1.5 },
 };
@@ -166,6 +167,14 @@ export function buildStylesheet(): unknown[] {
   styles.push({ selector: 'node.search-match', style: { 'border-color': '#e0af68', 'border-width': 2.5 } });
   styles.push({ selector: 'node.expanded', style: { 'border-width': 2.5 } });
   styles.push({ selector: 'node.hover-target', style: { 'border-width': 3, 'width': 24, 'height': 24, 'overlay-color': '#c0caf5', 'overlay-opacity': 0.08, 'z-index': 20 } });
+  // Hover grows role nodes by the same 4px as plain ones (20 → 24) rather
+  // than snapping them all to 24.
+  for (const [role, r] of Object.entries(ROLE_STYLES)) {
+    styles.push({
+      selector: `node.role-${role}.hover-target`,
+      style: { 'width': r.size + 4, 'height': r.size + 4 },
+    });
+  }
 
   return styles;
 }

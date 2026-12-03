@@ -20,12 +20,26 @@ export interface IndexedSymbol {
   signature: string;
   exported: boolean;
   dependencies: string[];
+  docComment?: string;
+  /** Framework role, e.g. "component" | "hook" | "context"; shown in place of kind. */
+  role?: string;
+  /** Named framework APIs the symbol uses, e.g. the hooks a component calls. */
+  uses?: string[];
 }
 
 export interface DependencyEdge {
   from: string;
   to: string;
-  kind: "calls" | "imports" | "extends" | "implements" | "references";
+  kind:
+    | "calls"
+    | "imports"
+    | "extends"
+    | "implements"
+    | "references"
+    | "renders"
+    | "uses"
+    | "provides"
+    | "consumes";
 }
 
 export interface LanguagePlugin {

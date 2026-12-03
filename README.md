@@ -126,7 +126,7 @@ From the AST, minicode builds a **dependency graph** of symbol relationships:
 | `extends`   | `class X extends Y`                                     |
 | `implements`| `class X implements Y`                                 |
 | `renders`   | `<Child />` or `createElement(Child)` inside a React component |
-| `uses_hook` | `useAuth()` calling a hook defined in the project        |
+| `uses`      | `useAuth()` calling a hook defined in the project        |
 | `provides`  | `<AuthContext.Provider>` or React 19 `<AuthContext>`     |
 | `consumes`  | `useContext(AuthContext)` or `use(AuthContext)`          |
 
@@ -140,7 +140,25 @@ The graph powers:
 
 ### React
 
-In React code, symbols are tagged with a role, detected syntactically: **components** (capitalized functions or classes that render JSX, are wrapped in `memo`/`forwardRef`, or extend `Component`/`PureComponent`), **hooks** (`use*` functions) and **contexts** (`createContext(...)` variables). The code map labels them by role (`- Header (component)`), and the web UI's graph pane gets a **React** toggle that shows just the component hierarchy, laid out top-down, with hooks and contexts below the components that use them. Without type checking, some patterns can't be resolved: components passed as props, dynamic `<Comp />` variables, compound components like `<Tabs.Panel>`, and higher-order components other than `memo`/`forwardRef`.
+React isn't a separate language plugin: it is a set of patterns inside `.tsx`/`.jsx`/`.ts`/`.js` files, so the TypeScript plugin detects them (in `src/indexer/plugins/react.ts`) and records them through the SDK's framework-neutral `role` and `uses` symbol fields. Detection is syntactic:
+
+- **Components:** capitalized functions or classes that create elements (JSX or `createElement`), are wrapped in `memo`/`forwardRef` (including `memo(Impl)`), or extend `Component`/`PureComponent`.
+- **Hooks:** `use*` functions.
+- **Contexts:** `createContext(...)` variables.
+
+Edges to another file's symbol follow that file's relative imports, so two components with the same name are told apart.
+
+The code map labels symbols by role (`- Header (component)`), and `search_code_map` accepts a role as its `kind` filter. The web UI's graph pane gets a **React** toggle when the project has a component or context. It shows just the component hierarchy, laid out top-down, with hooks and contexts below the components that use them.
+
+`get_component_tree` is registered when the startup index holds a component or context. A project that gains its first component mid-session gets the tool next session.
+
+Without type checking, some patterns can't be resolved:
+
+- components passed as props
+- dynamic `<Comp />` variables
+- compound components like `<Tabs.Panel>`
+- higher-order components other than `memo`/`forwardRef`
+- path aliases (`@/components/...`) and re-exports through barrel files, which fall back to matching by name
 
 ### Why this differs from a tree-sitter-first approach
 

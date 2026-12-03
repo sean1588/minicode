@@ -1,18 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdtemp, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import path from "node:path";
 import { test } from "node:test";
-
-import type { AgentConfig } from "@sean.holung/minicode-sdk";
 
 import { buildProjectIndex } from "../src/indexer/project-index.js";
 import { typescriptPlugin } from "../src/indexer/plugins/typescript.js";
 import type { DependencyEdge, IndexedSymbol } from "../src/indexer/types.js";
-import { createGetComponentTreeTool, hasReactSymbols } from "../src/tools/get-component-tree.js";
-import { createToolRegistry } from "../src/tools/registry.js";
-
-const FIXTURE_ROOT = path.resolve(import.meta.dirname, "..", "test-programs", "react-app");
+import { REACT_FIXTURE_ROOT, assertEdge, hasEdge, writeTempProject } from "./react-test-utils.js";
 
 function indexFiles(files: Record<string, string>): {
   symbols: IndexedSymbol[];
@@ -34,10 +26,6 @@ function find(symbols: IndexedSymbol[], name: string): IndexedSymbol {
   return symbol;
 }
 
-function hasEdge(edges: DependencyEdge[], from: string, kind: string, to: string): boolean {
-  return edges.some((e) => e.from === from && e.kind === kind && e.to === to);
-}
-
 // -- Role detection --
 
 test("detects function, arrow, memo, forwardRef and class components", () => {
@@ -54,8 +42,21 @@ test("detects function, arrow, memo, forwardRef and class components", () => {
     `,
   });
   for (const name of ["Card", "Badge", "Avatar", "Field", "Both", "Legacy", "Pure"]) {
-    assert.equal(find(symbols, name).react?.role, "component", `${name} should be a component`);
+    assert.equal(find(symbols, name).role, "component", `${name} should be a component`);
   }
+});
+
+test("detects components that only call createElement", () => {
+  const { symbols, edges } = indexFiles({
+    "a.ts": `
+      import React, { createElement } from "react";
+      function Child() { return React.createElement("i"); }
+      export function Panel() { return createElement(Child, null); }
+    `,
+  });
+  assert.equal(find(symbols, "Child").role, "component");
+  assert.equal(find(symbols, "Panel").role, "component");
+  assertEdge(edges, "Panel", "renders", "Child");
 });
 
 test("does not mark non-components as components", () => {
@@ -68,11 +69,11 @@ test("does not mark non-components as components", () => {
     `,
   });
   for (const name of ["Parser", "renderRow", "Store", "formatName"]) {
-    assert.equal(find(symbols, name).react, undefined, `${name} should have no React role`);
+    assert.equal(find(symbols, name).role, undefined, `${name} should have no role`);
   }
 });
 
-test("detects hooks by name and records the hooks a symbol calls", () => {
+test("detects hooks by name and records the hooks a symbol uses", () => {
   const { symbols } = indexFiles({
     "hooks.tsx": `
       import React, { useState, useEffect } from "react";
@@ -90,10 +91,11 @@ test("detects hooks by name and records the hooks a symbol calls", () => {
       }
     `,
   });
-  assert.deepEqual(find(symbols, "useCounter").react, { role: "hook", hooks: ["useState", "useEffect"] });
-  assert.deepEqual(find(symbols, "use2D").react, { role: "hook", hooks: ["useMemo"] });
-  assert.equal(find(symbols, "user").react, undefined, "'user' is not a hook name");
-  assert.deepEqual(find(symbols, "Counter").react, { role: "component", hooks: ["useCounter"] });
+  const pick = (s: IndexedSymbol) => ({ role: s.role, uses: s.uses });
+  assert.deepEqual(pick(find(symbols, "useCounter")), { role: "hook", uses: ["useState", "useEffect"] });
+  assert.deepEqual(pick(find(symbols, "use2D")), { role: "hook", uses: ["useMemo"] });
+  assert.equal(find(symbols, "user").role, undefined, "'user' is not a hook name");
+  assert.deepEqual(pick(find(symbols, "Counter")), { role: "component", uses: ["useCounter"] });
 });
 
 test("indexes createContext variables as contexts", () => {
@@ -107,10 +109,26 @@ test("indexes createContext variables as contexts", () => {
   });
   const auth = find(symbols, "AuthContext");
   assert.equal(auth.kind, "variable");
-  assert.equal(auth.react?.role, "context");
+  assert.equal(auth.role, "context");
   assert.equal(auth.exported, true);
-  assert.equal(find(symbols, "ThemeContext").react?.role, "context");
+  assert.equal(find(symbols, "ThemeContext").role, "context");
   assert.ok(!symbols.some((s) => s.name === "notAContext"), "plain variables stay unindexed");
+});
+
+test("indexes memo(Identifier) as a component that renders the wrapped one", () => {
+  const { symbols, edges } = indexFiles({
+    "a.tsx": `
+      import { memo } from "react";
+      function CardImpl() { return <div />; }
+      export const Card = memo(CardImpl);
+      export function Page() { return <Card />; }
+    `,
+  });
+  const card = find(symbols, "Card");
+  assert.equal(card.kind, "variable");
+  assert.equal(card.role, "component");
+  assertEdge(edges, "Card", "renders", "CardImpl");
+  assertEdge(edges, "Page", "renders", "Card");
 });
 
 // -- Edges --
@@ -129,14 +147,28 @@ test("emits renders edges for JSX and createElement, skipping intrinsic elements
       }
     `,
   });
-  assert.ok(hasEdge(edges, "Parent", "renders", "Child"));
+  assertEdge(edges, "Parent", "renders", "Child");
   assert.equal(edges.filter((e) => e.from === "Parent" && e.kind === "renders").length, 1, "deduplicated");
   // JSX inside a class component's render() is attributed to the class.
-  assert.ok(hasEdge(edges, "Legacy", "renders", "Other"));
+  assertEdge(edges, "Legacy", "renders", "Other");
   assert.ok(!edges.some((e) => e.from === "Legacy.render" && e.kind === "renders"));
 });
 
-test("emits uses_hook instead of calls for project hooks", () => {
+test("attributes elements in class component fields to the class", () => {
+  const { edges } = indexFiles({
+    "a.tsx": `
+      import { Component } from "react";
+      function Header() { return <h1 />; }
+      export class Board extends Component {
+        renderHeader = () => <Header />;
+        render() { return this.renderHeader(); }
+      }
+    `,
+  });
+  assertEdge(edges, "Board", "renders", "Header");
+});
+
+test("emits uses instead of calls for project hooks", () => {
   const { edges } = indexFiles({
     "a.tsx": `
       export function useAuth() { return 1; }
@@ -144,9 +176,9 @@ test("emits uses_hook instead of calls for project hooks", () => {
       export function Header() { useAuth(); helper(); return <div />; }
     `,
   });
-  assert.ok(hasEdge(edges, "Header", "uses_hook", "useAuth"));
+  assertEdge(edges, "Header", "uses", "useAuth");
   assert.ok(!hasEdge(edges, "Header", "calls", "useAuth"));
-  assert.ok(hasEdge(edges, "Header", "calls", "helper"), "non-hook calls are unchanged");
+  assertEdge(edges, "Header", "calls", "helper");
 });
 
 test("emits provides and consumes edges for contexts", () => {
@@ -165,13 +197,13 @@ test("emits provides and consumes edges for contexts", () => {
       export function Direct() { React.useContext(ThemeContext); return <p />; }
     `,
   });
-  assert.ok(hasEdge(edges, "AuthProvider", "provides", "AuthContext"));
-  assert.ok(hasEdge(edges, "ThemeProvider", "provides", "ThemeContext"));
+  assertEdge(edges, "AuthProvider", "provides", "AuthContext");
+  assertEdge(edges, "ThemeProvider", "provides", "ThemeContext");
   assert.ok(!hasEdge(edges, "ThemeProvider", "renders", "ThemeContext"), "a context is not a component");
-  assert.ok(hasEdge(edges, "useAuth", "consumes", "AuthContext"));
-  assert.ok(hasEdge(edges, "useTheme", "consumes", "ThemeContext"));
-  assert.ok(hasEdge(edges, "Legacy", "consumes", "AuthContext"));
-  assert.ok(hasEdge(edges, "Direct", "consumes", "ThemeContext"));
+  assertEdge(edges, "useAuth", "consumes", "AuthContext");
+  assertEdge(edges, "useTheme", "consumes", "ThemeContext");
+  assertEdge(edges, "Legacy", "consumes", "AuthContext");
+  assertEdge(edges, "Direct", "consumes", "ThemeContext");
 });
 
 test("resolves memo-wrapped components as edge sources and targets", () => {
@@ -184,9 +216,43 @@ test("resolves memo-wrapped components as edge sources and targets", () => {
       export function Page() { return <Card />; }
     `,
   });
-  assert.ok(hasEdge(edges, "Card", "renders", "Leaf"));
-  assert.ok(hasEdge(edges, "Card", "uses_hook", "useThing"));
-  assert.ok(hasEdge(edges, "Page", "renders", "Card"));
+  assertEdge(edges, "Card", "renders", "Leaf");
+  assertEdge(edges, "Card", "uses", "useThing");
+  assertEdge(edges, "Page", "renders", "Card");
+});
+
+test("plain variables don't borrow edges from same-named symbols", () => {
+  // Regression: any `const X = ...` whose name resolved to some symbol (a
+  // type, a method) had its initializer's calls attributed to that symbol.
+  const { edges } = indexFiles({
+    "a.ts": `
+      function makeStatus() { return 1; }
+      function helper() { return 2; }
+      export type Status = "on" | "off";
+      export const Status = makeStatus();
+      class Runner { run() { return 0; } }
+      const run = helper();
+    `,
+  });
+  assert.ok(!edges.some((e) => e.from === "Status"), "type Status has no outgoing edges");
+  assert.ok(!edges.some((e) => e.from === "Runner.run"), "method run has no outgoing edges");
+});
+
+test("resolves components through imports when names collide", async (t) => {
+  const root = await writeTempProject(t, {
+    "src/ui/Button.tsx": `export function Button() { return <button />; }\n`,
+    "src/legacy/Button.tsx": `export function Button() { return <input type="button" />; }\n`,
+    "src/Page.tsx": `import { Button } from "./ui/Button.js";\nexport function Page() { return <Button />; }\n`,
+    "src/Old.tsx": `import { Button as LegacyButton } from "./legacy/Button";\nexport function Old() { return <LegacyButton />; }\n`,
+  });
+  const index = await buildProjectIndex(root);
+  const buttonIn = (dir: string) =>
+    [...index.symbols.values()].find((s) => s.name === "Button" && s.filePath.includes(dir))!.qualifiedName;
+  const rendersOf = (from: string) =>
+    index.dependencyEdges.filter((e) => e.from === from && e.kind === "renders").map((e) => e.to);
+
+  assert.deepEqual(rendersOf("Page"), [buttonIn("ui")]);
+  assert.deepEqual(rendersOf("Old"), [buttonIn("legacy")]);
 });
 
 // -- Signatures --
@@ -201,6 +267,9 @@ test("variable function signatures stop at the body", () => {
       export const Avatar = memo(({ src }: { src: string }) => {
         return <img src={src} />;
       });
+      export const Field = memo(forwardRef((props, ref) => {
+        return <input ref={ref} />;
+      }));
       export const Long = () => (
         <div>
           <span />
@@ -210,9 +279,17 @@ test("variable function signatures stop at the body", () => {
     `,
   });
   assert.equal(find(symbols, "Card").signature, "Card = ({ title }: { title: string }) =>");
-  assert.equal(find(symbols, "Avatar").signature, "Avatar = memo(({ src }: { src: string }) =>");
+  assert.equal(find(symbols, "Avatar").signature, "Avatar = memo(({ src }: { src: string }) => …)");
+  assert.equal(find(symbols, "Field").signature, "Field = memo(forwardRef((props, ref) => …))");
   assert.equal(find(symbols, "Long").signature, "Long = () => …");
   assert.equal(find(symbols, "inc").signature, "inc = (x: number) => x + 1", "short one-liners stay whole");
+});
+
+test("class signatures keep type arguments that contain braces", () => {
+  const { symbols } = indexFiles({
+    "a.tsx": `export class Panel extends Component<{ title: string }> {\n  render() { return null; }\n}\n`,
+  });
+  assert.equal(find(symbols, "Panel").signature, "export class Panel extends Component<{ title: string }>");
 });
 
 test("signatures are correct in files that start with a comment", () => {
@@ -226,19 +303,19 @@ test("signatures are correct in files that start with a comment", () => {
   assert.equal(find(symbols, "shout").signature, "shout = (s: string) =>");
 });
 
-// -- Fixture project, code map and tool --
+// -- Fixture project and labels --
 
 test("fixture project: component hierarchy, hooks and contexts", async () => {
-  const index = await buildProjectIndex(FIXTURE_ROOT);
+  const index = await buildProjectIndex(REACT_FIXTURE_ROOT);
   const edges = index.dependencyEdges;
 
-  assert.ok(hasEdge(edges, "App", "renders", "Layout"));
-  assert.ok(hasEdge(edges, "Layout", "renders", "ProfilePage"));
-  assert.ok(hasEdge(edges, "ProfilePage", "renders", "TextInput"));
-  assert.ok(hasEdge(edges, "ProfilePage", "uses_hook", "useFetch"));
-  assert.ok(hasEdge(edges, "LegacyPanel", "renders", "UserCard"));
-  assert.ok(hasEdge(edges, "ThemeProvider", "provides", "ThemeContext"));
-  assert.ok(hasEdge(edges, "useAuth", "consumes", "AuthContext"));
+  assertEdge(edges, "App", "renders", "Layout");
+  assertEdge(edges, "Layout", "renders", "ProfilePage");
+  assertEdge(edges, "ProfilePage", "renders", "TextInput");
+  assertEdge(edges, "ProfilePage", "uses", "useFetch");
+  assertEdge(edges, "LegacyPanel", "renders", "UserCard");
+  assertEdge(edges, "ThemeProvider", "provides", "ThemeContext");
+  assertEdge(edges, "useAuth", "consumes", "AuthContext");
 
   const codeMap = index.getCodeMap(4000).text;
   assert.match(codeMap, /- App \(component\)/);
@@ -246,67 +323,11 @@ test("fixture project: component hierarchy, hooks and contexts", async () => {
   assert.match(codeMap, /- AuthContext \(context\)/);
 });
 
-test("get_component_tree renders trees, hooks, contexts and an overview", async () => {
-  const index = await buildProjectIndex(FIXTURE_ROOT);
-  assert.equal(hasReactSymbols(index), true);
-  const tool = createGetComponentTreeTool(index);
-
-  const overview = await tool.execute({});
-  assert.match(overview, /12 components, 3 hooks, 2 contexts/);
-  assert.match(overview, /- App \(src\/App\.tsx:\d+\) — renders 3/);
-
-  const tree = await tool.execute({ name: "Layout", depth: 2 });
-  assert.match(tree, /^# Component tree of Layout \(depth 2\)/);
-  assert.match(tree, /Rendered by: App/);
-  assert.match(tree, /\n {2}- Header \(src\/components\/Header\.tsx:\d+\) — hooks: useAuth\n/);
-  assert.match(tree, /\n {4}- ThemeToggle .* — hooks: useTheme/);
-  assert.match(tree, /\n {2}- ProfilePage .* — hooks: useAuth, useFetch, useRef/);
-  assert.match(tree, /\n {4}- UserCard .*\n {6}… renders 1 more \(increase depth to expand\)/);
-
-  const shallow = await tool.execute({ name: "Layout", depth: 1 });
-  assert.ok(!shallow.includes("ThemeToggle"), "depth limits expansion");
-
-  const provider = await tool.execute({ name: "AuthProvider" });
-  assert.match(provider, /hooks: useState · provides: AuthContext/);
-
-  const hook = await tool.execute({ name: "useAuth" });
-  assert.match(hook, /^# Hook useAuth/);
-  assert.match(hook, /Consumes contexts: AuthContext/);
-  assert.match(hook, /Used by: Header, ProfilePage/);
-
-  const context = await tool.execute({ name: "ThemeContext" });
-  assert.match(context, /Provided by: ThemeProvider/);
-  assert.match(context, /Consumed by: useTheme/);
-
-  assert.match(await tool.execute({ name: "AuthState" }), /\(interface\) is not a React component/);
-  assert.match(await tool.execute({ name: "Nope" }), /not found/);
-});
-
-test("get_component_tree marks repeated subtrees and recursion", async () => {
-  const root = await mkdtemp(path.join(tmpdir(), "minicode-react-tree-"));
-  await writeFile(path.join(root, "a.tsx"), `
-    function Leaf() { return <i />; }
-    function Shared() { return <Leaf />; }
-    function Tree() { return <ul><Tree /></ul>; }
-    export function Root() { return <div><Shared /><Shared /><Tree /></div>; }
-    function Other() { return <Shared />; }
-    export function Top() { return <div><Root /><Other /></div>; }
-  `);
+test("display names of same-named symbols use the role label", async (t) => {
+  const root = await writeTempProject(t, {
+    "a.tsx": `export type Card = { id: string };\nexport function Card() { return <div />; }\n`,
+  });
   const index = await buildProjectIndex(root);
-  const output = await createGetComponentTreeTool(index).execute({ name: "Top", depth: 5 });
-  assert.match(output, /- Tree \(a\.tsx:\d+\)\n {6}- Tree \(a\.tsx:\d+\) \[recursive\]/);
-  assert.match(output, /- Other \(a\.tsx:\d+\)\n {4}- Shared \(a\.tsx:\d+\) \[subtree shown above\]/);
-});
-
-test("tool registry offers get_component_tree only for React projects", async () => {
-  const config = { workspaceRoot: FIXTURE_ROOT } as AgentConfig;
-  const reactIndex = await buildProjectIndex(FIXTURE_ROOT);
-  const toolNames = (index: Parameters<typeof createToolRegistry>[1], root: string) =>
-    createToolRegistry({ ...config, workspaceRoot: root }, index).getDefinitions().map((t) => t.name);
-  assert.ok(toolNames(reactIndex, FIXTURE_ROOT).includes("get_component_tree"));
-
-  const plainRoot = path.resolve(import.meta.dirname, "..", "test-programs", "verify-index");
-  const plainIndex = await buildProjectIndex(plainRoot);
-  assert.equal(hasReactSymbols(plainIndex), false);
-  assert.ok(!toolNames(plainIndex, plainRoot).includes("get_component_tree"));
+  const names = [...index.symbols.values()].map((s) => s.displayName).sort();
+  assert.deepEqual(names, ["Card (component)", "Card (type)"]);
 });
