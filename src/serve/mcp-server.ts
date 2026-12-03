@@ -11,7 +11,7 @@ import { randomUUID } from "node:crypto";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
-import { getSymbolDisplayName } from "../indexer/symbol-names.js";
+import { getSymbolDisplayName, getSymbolKindLabel } from "../indexer/symbol-names.js";
 import {
   formatAmbiguousSymbolMatches,
   resolveSymbolInput,
@@ -90,7 +90,7 @@ function createMcpServer(bridge: AgentBridge, emit: (msg: ServerMessage) => void
         const refs = bridge.getReferences(sym.qualifiedName);
 
         const lines: string[] = [
-          `## ${sym.kind}: ${getSymbolDisplayName(sym)}`,
+          `## ${getSymbolKindLabel(sym)}: ${getSymbolDisplayName(sym)}`,
           `File: ${sym.filePath}:${sym.startLine}`,
           `Signature: ${sym.signature}`,
           "",
@@ -215,7 +215,7 @@ function createMcpServer(bridge: AgentBridge, emit: (msg: ServerMessage) => void
     "Search the project's AST-indexed symbols by name or substring. Returns matching function, class, interface, and type definitions with their file locations and signatures. PREFERRED over generic file search when looking for code symbols.",
     {
       query: z.string().describe("Search query — matches against symbol names"),
-      kind: z.string().optional().describe("Filter by kind: function, class, interface, type, variable, method"),
+      kind: z.string().optional().describe("Filter by kind (function, class, interface, type, variable, method) or role (component, hook, context)"),
     },
     async ({ query, kind }) => {
       return wrapToolCall("search_code_map", { query, kind }, async () => {
@@ -226,6 +226,7 @@ function createMcpServer(bridge: AgentBridge, emit: (msg: ServerMessage) => void
               name: symbol.name,
               qualifiedName: symbol.qualifiedName,
               kind: symbol.kind,
+              role: symbol.role,
               filePath: symbol.filePath,
               startLine: symbol.startLine,
               exported: symbol.exported,
@@ -248,11 +249,29 @@ function createMcpServer(bridge: AgentBridge, emit: (msg: ServerMessage) => void
         const lines = [
           heading,
           ...matches.map((s) =>
-            `  - ${s.name} (${s.kind}) — ${s.filePath}:${s.startLine} — qualified: ${s.qualifiedName}${s.signature ? `\n    ${s.signature}` : ""}`,
+            `  - ${s.name} (${s.role ?? s.kind}) — ${s.filePath}:${s.startLine} — qualified: ${s.qualifiedName}${s.signature ? `\n    ${s.signature}` : ""}`,
           ),
         ];
 
         return { content: [{ type: "text" as const, text: lines.join("\n") }] };
+      });
+    },
+  );
+
+  server.tool(
+    "get_component_tree",
+    "React structure: for a component, its render tree with the hooks and contexts each component uses; for a hook, which components use it; for a context, who provides and consumes it. Omit name for an overview of root components.",
+    {
+      name: z.string().optional().describe("Component, hook, or context name. Omit to list root components."),
+      depth: z.number().optional().describe("How many levels of rendered children to expand (default 3, max 10)"),
+    },
+    async ({ name, depth }) => {
+      return wrapToolCall("get_component_tree", { name, depth }, async () => {
+        const text = await bridge.getComponentTree(name, depth);
+        if (text === undefined) {
+          return { content: [{ type: "text" as const, text: "No project index available." }], isError: true };
+        }
+        return { content: [{ type: "text" as const, text }] };
       });
     },
   );

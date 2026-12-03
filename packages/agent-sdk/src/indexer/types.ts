@@ -10,6 +10,14 @@ export type SymbolKind =
   | "method";
 
 /**
+ * A framework-level role a language plugin may assign on top of the
+ * syntactic `kind`. Plugins define their own vocabulary; the built-in
+ * TypeScript plugin emits `component`, `hook` and `context` for React code.
+ * Consumers treat unknown roles as display labels.
+ */
+export type SymbolRole = "component" | "hook" | "context" | (string & {});
+
+/**
  * A single symbol extracted from source code (function, class, interface, etc.).
  */
 export interface IndexedSymbol {
@@ -27,6 +35,17 @@ export interface IndexedSymbol {
   dependencies: string[];
   /** JSDoc, docstring, or other doc comment when present. */
   docComment?: string;
+  /**
+   * Framework role (see SymbolRole), when the plugin detects one. Shown in
+   * place of `kind` in agent-facing output (e.g. `- Header (component)`).
+   */
+  role?: SymbolRole;
+  /**
+   * Named framework APIs this symbol uses, in first-use order, including ones
+   * with no symbol in the index. For React: the hooks it calls (`useState`,
+   * `useAuth`, ...). Project-defined targets are also linked by `uses` edges.
+   */
+  uses?: string[];
 }
 
 /**
@@ -37,7 +56,15 @@ export type DependencyEdgeKind =
   | "imports"
   | "extends"
   | "implements"
-  | "references";
+  | "references"
+  /** UI composition: a component renders another (React: `<Child />`, `createElement(Child)`). */
+  | "renders"
+  /** A framework-level use, replacing `calls` for such targets (React: calling a project hook, `useAuth()`). */
+  | "uses"
+  /** A symbol makes a shared value available to its subtree (React: `<AuthContext.Provider>`, `<AuthContext>`). */
+  | "provides"
+  /** A symbol reads a provided value (React: `useContext(AuthContext)`, `use(AuthContext)`). */
+  | "consumes";
 
 /**
  * A directed edge between two symbols in the dependency graph.

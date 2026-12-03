@@ -10,4 +10,5 @@ export type {
   LanguagePlugin,
   ProjectIndex,
   SymbolKind,
+  SymbolRole,
 } from "@sean.holung/minicode-sdk";

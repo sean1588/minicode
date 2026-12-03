@@ -1,24 +1,39 @@
-import type { IndexedSymbol, SymbolKind } from "./types.js";
+import type { IndexedSymbol } from "./types.js";
+
+/**
+ * Kind label for agent-facing output: the symbol's framework role (e.g. a
+ * React `component`, `hook` or `context`) when it has one, otherwise its
+ * syntactic kind.
+ */
+export function getSymbolKindLabel(symbol: IndexedSymbol): string {
+  return symbol.role ?? symbol.kind;
+}
 
 function dedupe(values: string[]): string[] {
   return [...new Set(values.filter((value) => value.length > 0))];
 }
 
+/**
+ * Human-facing name for one of several same-named symbols. Uses the kind
+ * label (role when present), so it matches how agent output labels the
+ * symbol; `labelCount` is how many of the group share that label.
+ */
 function buildDisplayName(
   baseName: string,
   symbol: IndexedSymbol,
-  kindCount: number,
+  labelCount: number,
   distinctFileCount: number,
 ): string {
+  const label = getSymbolKindLabel(symbol);
   if (distinctFileCount > 1) {
-    return `${baseName} (${symbol.kind} in ${symbol.filePath}:${symbol.startLine})`;
+    return `${baseName} (${label} in ${symbol.filePath}:${symbol.startLine})`;
   }
 
-  if (kindCount === 1) {
-    return `${baseName} (${symbol.kind})`;
+  if (labelCount === 1) {
+    return `${baseName} (${label})`;
   }
 
-  return `${baseName} (${symbol.kind}:${symbol.startLine})`;
+  return `${baseName} (${label}:${symbol.startLine})`;
 }
 
 function buildQualifiedName(
@@ -38,18 +53,11 @@ function buildQualifiedName(
   return `${baseName}#${symbol.kind}:${symbol.startLine}`;
 }
 
-function countByKind(symbols: IndexedSymbol[]): Map<SymbolKind, number> {
-  const counts = new Map<SymbolKind, number>();
-  for (const symbol of symbols) {
-    counts.set(symbol.kind, (counts.get(symbol.kind) ?? 0) + 1);
-  }
-  return counts;
-}
-
-function countByFile(symbols: IndexedSymbol[]): Map<string, number> {
+function countBy(symbols: IndexedSymbol[], key: (symbol: IndexedSymbol) => string): Map<string, number> {
   const counts = new Map<string, number>();
   for (const symbol of symbols) {
-    counts.set(symbol.filePath, (counts.get(symbol.filePath) ?? 0) + 1);
+    const value = key(symbol);
+    counts.set(value, (counts.get(value) ?? 0) + 1);
   }
   return counts;
 }
@@ -100,12 +108,15 @@ export function normalizeIndexedSymbols(
       a.startLine - b.startLine ||
       a.kind.localeCompare(b.kind),
     );
-    const kindCounts = countByKind(sorted);
-    const distinctFileCount = countByFile(sorted).size;
+    const kindCounts = countBy(sorted, (symbol) => symbol.kind);
+    const labelCounts = countBy(sorted, getSymbolKindLabel);
+    const distinctFileCount = countBy(sorted, (symbol) => symbol.filePath).size;
 
     for (const symbol of sorted) {
       const kindCount = kindCounts.get(symbol.kind) ?? 1;
-      const displayName = buildDisplayName(baseName, symbol, kindCount, distinctFileCount);
+      const labelCount = labelCounts.get(getSymbolKindLabel(symbol)) ?? 1;
+      // Qualified names stay kind-based: they are stable ids (pins, annotations).
+      const displayName = buildDisplayName(baseName, symbol, labelCount, distinctFileCount);
       const qualifiedName = buildQualifiedName(baseName, symbol, kindCount, distinctFileCount);
 
       symbol.displayName = displayName;

@@ -1,4 +1,4 @@
-import { getSymbolDisplayName } from "../indexer/symbol-names.js";
+import { getSymbolDisplayName, getSymbolKindLabel } from "../indexer/symbol-names.js";
 import type { IndexedSymbol } from "../indexer/types.js";
 
 export type SymbolResolution =
@@ -21,7 +21,7 @@ export function resolveSymbolInput(
 }
 
 export function formatSymbolMatch(match: IndexedSymbol): string {
-  return `${getSymbolDisplayName(match)} (${match.kind}) — ${match.filePath}:${match.startLine} — qualified: ${match.qualifiedName}`;
+  return `${getSymbolDisplayName(match)} (${getSymbolKindLabel(match)}) — ${match.filePath}:${match.startLine} — qualified: ${match.qualifiedName}`;
 }
 
 /**

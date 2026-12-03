@@ -115,6 +115,7 @@ export type {
   LanguagePlugin,
   ProjectIndex,
   SymbolKind,
+  SymbolRole,
 } from "./indexer/types.js";
 
 // MCP client integration

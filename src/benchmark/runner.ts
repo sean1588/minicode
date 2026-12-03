@@ -93,6 +93,7 @@ const STRUCTURAL_TOOLS = new Set([
   "get_dependencies",
   "search_code_map",
   "find_path",
+  "get_component_tree",
 ]);
 
 function sanitizeTaskId(taskId: string): string {

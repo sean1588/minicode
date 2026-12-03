@@ -826,7 +826,7 @@ function handleServerMessage(msg: ServerMessage): void {
       hadToolCalls = true;
       addToolCall(msg.name || '', msg.input || {});
       {
-        const symbolTools = ['read_symbol', 'get_dependencies', 'find_references'];
+        const symbolTools = ['read_symbol', 'get_dependencies', 'find_references', 'get_component_tree'];
         if (symbolTools.includes(msg.name || '')) {
           const symName = msg.input?.name || msg.input?.symbol || msg.input?.qualifiedName;
           if (symName) highlightAgentActivity(symName);

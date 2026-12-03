@@ -57,7 +57,7 @@ At the SDK layer, `ToolRegistry.createDefault()` registers the core file/shell t
 
 At the minicode application layer, `src/tools/registry.ts` wraps those and conditionally adds code-intelligence tools when a `ProjectIndex` is available:
 
-- Indexed: `read_symbol`, `find_references`, `get_dependencies`, `search_code_map`
+- Indexed: `read_symbol`, `find_references`, `get_dependencies`, `find_path`, `search_code_map`, and `get_component_tree` (React projects)
 
 Execution model:
 

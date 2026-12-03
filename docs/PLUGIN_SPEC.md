@@ -101,6 +101,19 @@ interface IndexedSymbol {
 
   /** Reserved for future use; pass empty array */
   dependencies: string[];
+
+  /** Optional: JSDoc or equivalent, shown in search results */
+  docComment?: string;
+
+  /**
+   * Optional: framework role, e.g. "component", "hook" or "context" for
+   * React. Shown in place of `kind` in agent output (code map, search
+   * results) and used by the web UI's React view.
+   */
+  role?: string;
+
+  /** Optional: named framework APIs the symbol uses (e.g. the hooks a React component calls) */
+  uses?: string[];
 }
 ```
 
@@ -143,7 +156,12 @@ interface DependencyEdge {
   /** Qualified name of the symbol being depended on */
   to: string;
 
-  /** One of: "calls" | "imports" | "extends" | "implements" | "references" */
+  /**
+   * One of: "calls" | "imports" | "extends" | "implements" | "references",
+   * or a framework edge: "renders" | "uses" | "provides" | "consumes"
+   * (React: component renders component, symbol uses hook, symbol provides
+   * or consumes context).
+   */
   kind: DependencyEdgeKind;
 }
 ```

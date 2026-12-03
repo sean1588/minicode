@@ -229,6 +229,7 @@ const SPECIALIZED_TOOL_NAMES = new Set([
   "get_dependencies",
   "search_code_map",
   "find_path",
+  "get_component_tree",
 ]);
 
 const FILE_READ_TOOL_NAMES = new Set(["read_file"]);

@@ -125,6 +125,10 @@ From the AST, minicode builds a **dependency graph** of symbol relationships:
 | `references`| Type annotations like `: ModelResponse`                 |
 | `extends`   | `class X extends Y`                                     |
 | `implements`| `class X implements Y`                                 |
+| `renders`   | `<Child />` or `createElement(Child)` inside a React component |
+| `uses`      | `useAuth()` calling a hook defined in the project        |
+| `provides`  | `<AuthContext.Provider>` or React 19 `<AuthContext>`     |
+| `consumes`  | `useContext(AuthContext)` or `use(AuthContext)`          |
 
 The graph powers:
 
@@ -132,6 +136,29 @@ The graph powers:
 - **`get_dependencies`** — Returns the transitive closure of what a symbol calls or references.
 - **`find_references`** — Returns symbols that call or reference a given symbol.
 - **`read_symbol`** — Shows "Used by", "Calls", and "Referenced Types" derived from the graph.
+- **`get_component_tree`** (React projects only) — A component's render tree with the hooks and contexts each component uses; for a hook, its users; for a context, its providers and consumers.
+
+### React
+
+React isn't a separate language plugin: it is a set of patterns inside `.tsx`/`.jsx`/`.ts`/`.js` files, so the TypeScript plugin detects them (in `src/indexer/plugins/react.ts`) and records them through the SDK's framework-neutral `role` and `uses` symbol fields. Detection is syntactic:
+
+- **Components:** capitalized functions or classes that create elements (JSX or `createElement`), are wrapped in `memo`/`forwardRef` (including `memo(Impl)`), or extend `Component`/`PureComponent`.
+- **Hooks:** `use*` functions.
+- **Contexts:** `createContext(...)` variables.
+
+Edges to another file's symbol follow that file's relative imports, so two components with the same name are told apart.
+
+The code map labels symbols by role (`- Header (component)`), and `search_code_map` accepts a role as its `kind` filter. The web UI's graph pane gets a **React** toggle when the project has a component or context. It shows just the component hierarchy, laid out top-down, with hooks and contexts below the components that use them.
+
+`get_component_tree` is registered when the startup index holds a component or context. A project that gains its first component mid-session gets the tool next session.
+
+Without type checking, some patterns can't be resolved:
+
+- components passed as props
+- dynamic `<Comp />` variables
+- compound components like `<Tabs.Panel>`
+- higher-order components other than `memo`/`forwardRef`
+- path aliases (`@/components/...`) and re-exports through barrel files, which fall back to matching by name
 
 ### Why this differs from a tree-sitter-first approach
 
@@ -151,7 +178,8 @@ Advantages of this approach in minicode:
 
 | Language              | Extensions                   | Plugin   |
 | --------------------- | ---------------------------- | -------- |
-| TypeScript/JavaScript | `.ts`, `.tsx`, `.js`, `.jsx` | Built-in |
+| TypeScript/JavaScript (incl. React) | `.ts`, `.tsx`, `.js`, `.jsx` | Built-in |
+| Python                | `.py`, `.pyi`                | Built-in |
 
 
 ### Installing Plugins

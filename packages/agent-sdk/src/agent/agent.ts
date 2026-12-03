@@ -82,6 +82,7 @@ const SYMBOL_TOOLS = new Set([
   "read_symbol",
   "find_references",
   "get_dependencies",
+  "get_component_tree",
   "search_code_map",
 ]);
 
@@ -93,6 +94,7 @@ const MUTATING_TOOLS = new Set([
 const STATE_SENSITIVE_TOOLS = new Set([
   "find_path",
   "find_references",
+  "get_component_tree",
   "get_dependencies",
   "read_file",
   "read_symbol",

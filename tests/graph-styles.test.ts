@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { buildStylesheet, KIND_COLORS } from '../src/shared/graph-styles.js';
+import { buildStylesheet, KIND_COLORS, ROLE_STYLES } from '../src/shared/graph-styles.js';
 
 interface StyleEntry {
   selector: string;
@@ -95,5 +95,42 @@ describe('buildStylesheet', () => {
     );
     const fadedEdge = styles.find((s) => s.selector === 'edge.faded');
     assert.ok(fadedEdge, 'faded edge style should exist');
+  });
+});
+
+describe('role styles', () => {
+  const styles = buildStylesheet() as StyleEntry[];
+  const indexOf = (selector: string) => styles.findIndex((s) => s.selector === selector);
+
+  it('styles each role with its own shape and color', () => {
+    for (const [role, roleStyle] of Object.entries(ROLE_STYLES)) {
+      const entry = styles.find((s) => s.selector === `node.role-${role}`);
+      assert.ok(entry, `style for node.role-${role} should exist`);
+      assert.equal(entry.style['shape'], roleStyle.shape);
+      assert.equal(entry.style['border-color'], roleStyle.border);
+    }
+  });
+
+  it('places role styles after kind styles and before state styles', () => {
+    const roleIndex = indexOf('node.role-component');
+    assert.ok(roleIndex > indexOf('node.function'), 'roles override kinds');
+    for (const state of ['node.pinned', 'node.highlighted', 'node.agent-pulse', 'node.hover-target']) {
+      assert.ok(roleIndex < indexOf(state), `${state} overrides roles`);
+    }
+  });
+
+  it('grows role nodes on hover by the same amount as plain nodes', () => {
+    for (const [role, roleStyle] of Object.entries(ROLE_STYLES)) {
+      const hover = styles.find((s) => s.selector === `node.role-${role}.hover-target`);
+      assert.ok(hover, `hover style for ${role}`);
+      assert.equal(hover.style['width'], roleStyle.size + 4);
+      assert.ok(indexOf(`node.role-${role}.hover-target`) > indexOf('node.hover-target'));
+    }
+  });
+
+  it('styles the React edge kinds', () => {
+    for (const kind of ['renders', 'uses', 'provides', 'consumes']) {
+      assert.ok(styles.some((s) => s.selector === `edge.${kind}`), `edge.${kind}`);
+    }
   });
 });

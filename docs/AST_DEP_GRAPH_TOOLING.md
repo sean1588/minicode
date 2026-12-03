@@ -49,7 +49,8 @@ For each match, it emits an `IndexedSymbol` with:
 - location (`startLine`, `endLine`) from `sourceFile.getLineAndCharacterOfPosition()`,
 - `signature` extracted from node text with lightweight formatting,
 - `exported` inferred from modifiers,
-- optional `docComment` from JSDoc.
+- optional `docComment` from JSDoc,
+- optional `role` and `uses` for React components, hooks and contexts (see 3.2 D).
 
 Class scope is tracked via `currentClass` so methods/constructors become class-qualified symbols.
 
@@ -71,6 +72,7 @@ Supported edge kinds (`DependencyEdgeKind`):
 - `extends`
 - `implements`
 - `references`
+- `renders`, `uses`, `provides`, `consumes` (framework edges, emitted for React)
 
 Each edge is `{ from, to, kind }` and only retained if `to` exists in the current symbol set.
 
@@ -90,6 +92,25 @@ A recursive walk over declaration nodes captures `ts.isTypeReferenceNode` and em
 #### C) Call edges
 
 A recursive walk captures `ts.isCallExpression` and `ts.isNewExpression` and emits `calls` when the callee is an identifier. This covers both `foo()` function calls and `new Foo()` constructor calls.
+
+A reference resolves to a same-file symbol first, then to the symbol the file imports under that name (relative imports only), and only then to every symbol with that name.
+
+#### D) React roles and edges
+
+React detection lives in `src/indexer/plugins/react.ts` and runs inside the TypeScript plugin, because React is a pattern within TS/JS files rather than a language of its own. `indexFile` assigns roles:
+
+- `component`: capitalized functions that create elements, `memo`/`forwardRef` wrappers, and `Component`/`PureComponent` subclasses
+- `hook`: `use*` names
+- `context`: `createContext` variables
+
+`resolveDependencies` emits:
+
+- `renders` for `<Child />`, `createElement(Child)` and `memo(Child)`
+- `uses` in place of `calls` for hook calls
+- `provides` for `<Ctx.Provider>` and React 19 `<Ctx>`
+- `consumes` for `useContext`/`use`/`<Ctx.Consumer>`
+
+Elements inside a class component's methods and fields belong to the class.
 
 ### 3.3 Cone traversal API
 
@@ -121,7 +142,7 @@ Focus boosting expands one hop in both directions across the dependency graph, s
 
 ## 5) How graph + code map power agent tools
 
-When a project index exists, minicode's `createToolRegistry()` (`src/tools/registry.ts`) inserts graph-aware tools (`read_symbol`, `find_references`, `get_dependencies`, `search_code_map`) ahead of the SDK's generic file tools.
+When a project index exists, minicode's `createToolRegistry()` (`src/tools/registry.ts`) inserts graph-aware tools (`read_symbol`, `find_references`, `get_dependencies`, `find_path`, `search_code_map`, and `get_component_tree` when the index holds a React component or context) ahead of the SDK's generic file tools.
 
 ### 5.1 `read_symbol`
 
@@ -141,7 +162,11 @@ Returns `getDependencyCone()` output with depth/pagination for implementation tr
 
 ### 5.4 `search_code_map`
 
-Searches symbol metadata (name/qualifiedName + optional kind) across the *full* index, used when the injected map is truncated.
+Searches symbol metadata (name/qualifiedName + optional kind, which also matches roles such as `hook`) across the *full* index, used when the injected map is truncated.
+
+### 5.5 `get_component_tree`
+
+For a React component, its render tree (`renders` edges, depth-limited, repeats and recursion marked) with the hooks and contexts each component uses. For a hook, its users; for a context, its providers and consumers. With no name, it gives an overview of root components.
 
 ## 6) Agent tool-call lifecycle (how these tools are executed)
 
