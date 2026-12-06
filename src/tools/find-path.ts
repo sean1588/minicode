@@ -12,6 +12,7 @@ export function createFindPathTool(
 ): ToolDefinition {
   return {
     name: "find_path",
+    traits: { structural: true, stateSensitive: true },
     description:
       "Find the path between two symbols in the dependency graph, or trace a symbol back to its entry point. Use to understand execution flow and how a function gets called.",
     inputSchema: {

@@ -508,6 +508,8 @@ test("runBenchmarkTask tracks symbols from structural tools", async () => {
       required: ["symbol"],
     },
     execute: async () => "class CodingAgent { ... }",
+    // Structural tools are recognized by this trait, not by name.
+    traits: { symbolInput: true, structural: true },
   };
 
   const config = createTestAgentConfig(process.cwd());

@@ -58,6 +58,7 @@ function parseLimit(
 export function createReadFileTool(options: ReadFileToolOptions): ToolDefinition {
   return {
     name: "read_file",
+    traits: { stateSensitive: true },
     description:
       "Read file contents with line numbers. Use for config files, non-code files, or when symbol name is unknown. For large files, use offset and limit.",
     inputSchema: {

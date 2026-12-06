@@ -21,7 +21,7 @@ import {
   writeWorkspaceDiff,
 } from "../benchmark/workspace-changes.js";
 import { buildProjectIndex } from "../indexer/project-index.js";
-import { createToolRegistry } from "../tools/registry.js";
+import { createToolRegistry, getStructuralToolNames } from "../tools/registry.js";
 import { CliUsageError } from "./args.js";
 import { buildContextBenchTrajectory } from "./contextbench-trajectory.js";
 
@@ -222,15 +222,6 @@ export function isRetryForceToolsEnabled(env: NodeJS.ProcessEnv): boolean {
   const value = (env.BENCHMARK_RETRY_FORCE_TOOLS ?? "").trim().toLowerCase();
   return value !== "0" && value !== "false" && value !== "no" && value !== "off";
 }
-
-const SPECIALIZED_TOOL_NAMES = new Set([
-  "read_symbol",
-  "find_references",
-  "get_dependencies",
-  "search_code_map",
-  "find_path",
-  "get_component_tree",
-]);
 
 const FILE_READ_TOOL_NAMES = new Set(["read_file"]);
 const SEARCH_TOOL_NAMES = new Set(["search"]);
@@ -438,9 +429,14 @@ export function buildBenchmarkToolTrace(messages: SessionMessage[]): BenchmarkTo
   return traces;
 }
 
+/**
+ * Summarize a run's tool calls. `specializedTools` names the structural
+ * (graph-aware) tools; see `getStructuralToolNames`.
+ */
 export function summarizeBenchmarkToolUsage(
   toolCalls: BenchmarkToolCallTrace[],
   finalText: string,
+  specializedTools: ReadonlySet<string>,
 ): BenchmarkToolUsageSummary {
   const byName: Record<string, number> = {};
   const specializedByName: Record<string, number> = {};
@@ -461,7 +457,7 @@ export function summarizeBenchmarkToolUsage(
   for (const toolCall of toolCalls) {
     byName[toolCall.name] = (byName[toolCall.name] ?? 0) + 1;
 
-    if (SPECIALIZED_TOOL_NAMES.has(toolCall.name)) {
+    if (specializedTools.has(toolCall.name)) {
       specializedTotal += 1;
       specializedByName[toolCall.name] = (specializedByName[toolCall.name] ?? 0) + 1;
     }
@@ -885,7 +881,7 @@ export async function runBenchmarkCommand(argv: string[]): Promise<void> {
       changedFiles: changes.changedFiles,
       ...(diffOutPath ? { diffOut: diffOutPath } : {}),
       toolCalls,
-      toolUsage: summarizeBenchmarkToolUsage(toolCalls, attempt.text),
+      toolUsage: summarizeBenchmarkToolUsage(toolCalls, attempt.text, getStructuralToolNames(toolRegistry)),
       retry: retryRecord,
     };
     const payload = JSON.stringify(result, null, 2);

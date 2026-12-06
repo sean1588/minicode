@@ -12,6 +12,7 @@ export function createGetDependenciesTool(
 ): ToolDefinition {
   return {
     name: "get_dependencies",
+    traits: { symbolInput: true, structural: true, stateSensitive: true },
     description:
       "Get the dependency cone of a symbol — everything it calls or depends on. Use to understand implementation and data flow. Prefer over reading full files.",
     inputSchema: {

@@ -3,16 +3,19 @@ import { test } from "node:test";
 
 import { buildProjectIndex } from "../src/indexer/project-index.js";
 import { typescriptPlugin } from "../src/indexer/plugins/typescript.js";
+import { normalizeIndexedSymbols } from "../src/indexer/symbol-names.js";
 import type { DependencyEdge, IndexedSymbol } from "../src/indexer/types.js";
-import { REACT_FIXTURE_ROOT, assertEdge, hasEdge, writeTempProject } from "./react-test-utils.js";
+import { REACT_FIXTURE_ROOT, assertEdge, hasEdge, writeTempProject } from "./test-utils.js";
 
 function indexFiles(files: Record<string, string>): {
   symbols: IndexedSymbol[];
   edges: DependencyEdge[];
 } {
-  const symbols = Object.entries(files).flatMap(([filePath, content]) =>
-    typescriptPlugin.indexFile(filePath, content),
-  );
+  // Same steps as buildProjectIndex, so same-named symbols get distinct ids.
+  const byFile = new Map(Object.entries(files).map(([filePath, content]) =>
+    [filePath, typescriptPlugin.indexFile(filePath, content)],
+  ));
+  const symbols = [...normalizeIndexedSymbols(byFile).values()];
   const edges = typescriptPlugin.resolveDependencies(
     symbols,
     new Map(Object.entries(files)),
@@ -31,7 +34,7 @@ function find(symbols: IndexedSymbol[], name: string): IndexedSymbol {
 test("detects function, arrow, memo, forwardRef and class components", () => {
   const { symbols } = indexFiles({
     "ui.tsx": `
-      import React, { memo, forwardRef } from "react";
+      import React, { memo, forwardRef, PureComponent } from "react";
       export function Card() { return <div />; }
       export const Badge = ({ label }: { label: string }) => <span>{label}</span>;
       export const Avatar = memo(function Avatar() { return <img />; });
@@ -238,21 +241,146 @@ test("plain variables don't borrow edges from same-named symbols", () => {
   assert.ok(!edges.some((e) => e.from === "Runner.run"), "method run has no outgoing edges");
 });
 
-test("resolves components through imports when names collide", async (t) => {
+// -- Import-aware resolution --
+
+/** The qualified name of the symbol `name` declared in `file`. */
+function idIn(symbols: Iterable<IndexedSymbol>, name: string, file: string): string {
+  const symbol = [...symbols].find((s) => s.name === name && s.filePath === file);
+  assert.ok(symbol, `expected symbol ${name} in ${file}`);
+  return symbol.qualifiedName;
+}
+
+test("references resolve to the symbol each import names", async (t) => {
+  // Every target name also exists as a decoy elsewhere, so a by-name
+  // fallback shows up as an extra or wrong edge.
+  const component = (name: string, isDefault = false) =>
+    `export ${isDefault ? "default " : ""}function ${name}() { return <div />; }\n`;
   const root = await writeTempProject(t, {
-    "src/ui/Button.tsx": `export function Button() { return <button />; }\n`,
-    "src/legacy/Button.tsx": `export function Button() { return <input type="button" />; }\n`,
-    "src/Page.tsx": `import { Button } from "./ui/Button.js";\nexport function Page() { return <Button />; }\n`,
-    "src/Old.tsx": `import { Button as LegacyButton } from "./legacy/Button";\nexport function Old() { return <LegacyButton />; }\n`,
+    "src/UserCard.tsx": component("UserCard", true),
+    "src/Btn.tsx": `import { memo } from "react";\nfunction Btn() { return <b />; }\nexport default memo(Btn);\n`,
+    "src/components/index.ts": `export { Panel } from "./Panel";\nexport * from "./Badge";\nexport { default as Avatar } from "./Avatar";\n`,
+    "src/components/Panel.tsx": component("Panel"),
+    "src/components/Badge.tsx": component("Badge"),
+    "src/components/Avatar.tsx": component("Avatar", true),
+    "src/Tabs/Tabs.tsx": component("Tabs"),
+    "src/alias/Thing.tsx": component("Thing"),
+    "src/util/format.ts": `export function format() { return 1; }\n`,
+    "src/types.ts": `export interface Props { id: string }\n`,
+    "src/App.tsx": [
+      `import { Button } from "@mui/material";`,
+      `import Logo from "./logo.svg";`,
+      `import Card from "./UserCard";`,
+      `import Btn from "./Btn";`,
+      `import { Panel, Badge, Avatar } from "./components";`,
+      `import { Tabs } from "./Tabs/Tabs";`,
+      `import { Thing } from "@/alias/Thing";`,
+      `import { format } from "../src/util/format";`,
+      `import type { Props } from "./types";`,
+      `export function App(props: Props) {`,
+      `  format();`,
+      `  return <main><Button /><Logo /><Card /><Btn /><Panel /><Badge /><Avatar /><Tabs /><Thing /></main>;`,
+      `}`,
+    ].join("\n"),
+    // Decoys.
+    "src/ui/Card.tsx": component("Card"),
+    "src/ui/Button.tsx": component("Button"),
+    "src/ui/Logo.tsx": component("Logo"),
+    "src/legacy/Panel.tsx": component("Panel"),
+    "src/legacy/Badge.tsx": component("Badge"),
+    "src/legacy/Avatar.tsx": component("Avatar"),
+    "src/legacy/Thing.tsx": component("Thing"),
+    "src/legacy/format.ts": `export function format() { return 2; }\n`,
+    "src/legacy/types.ts": `export interface Props { name: string }\n`,
+    "src/ctx.ts": `import { createContext } from "react";\nexport const Tabs = createContext(null);\n`,
   });
   const index = await buildProjectIndex(root);
-  const buttonIn = (dir: string) =>
-    [...index.symbols.values()].find((s) => s.name === "Button" && s.filePath.includes(dir))!.qualifiedName;
-  const rendersOf = (from: string) =>
-    index.dependencyEdges.filter((e) => e.from === from && e.kind === "renders").map((e) => e.to);
+  const id = (name: string, file: string) => idIn(index.symbols.values(), name, file);
+  const app = id("App", "src/App.tsx");
+  const edgesOf = (kind: string) =>
+    index.dependencyEdges.filter((e) => e.from === app && e.kind === kind).map((e) => e.to).sort();
 
-  assert.deepEqual(rendersOf("Page"), [buttonIn("ui")]);
-  assert.deepEqual(rendersOf("Old"), [buttonIn("legacy")]);
+  assert.deepEqual(edgesOf("renders"), [
+    id("UserCard", "src/UserCard.tsx"), // default import under another name
+    id("Btn", "src/Btn.tsx"), // `export default memo(Btn)`
+    id("Panel", "src/components/Panel.tsx"), // barrel: export { } from
+    id("Badge", "src/components/Badge.tsx"), // barrel: export * from
+    id("Avatar", "src/components/Avatar.tsx"), // barrel: export { default as }
+    id("Tabs", "src/Tabs/Tabs.tsx"),
+    id("Thing", "src/alias/Thing.tsx"), // path alias, matched by suffix
+  ].sort(), "no edges to the package's Button, the asset Logo, or decoys");
+  assert.deepEqual(edgesOf("provides"), [], "a component tag is not read as a same-named context");
+  assert.deepEqual(edgesOf("calls"), [id("format", "src/util/format.ts")], "`../` specifier");
+  assert.deepEqual(edgesOf("references"), [id("Props", "src/types.ts")], "type-only import");
+});
+
+test("imports from workspace packages fall back to lookup by name", async (t) => {
+  const root = await writeTempProject(t, {
+    "packages/ui/package.json": `{ "name": "@acme/ui" }`,
+    "packages/ui/src/Widget.tsx": `export function Widget() { return <div />; }\n`,
+    "packages/ui/src/Gadget.tsx": `export function Gadget() { return <div />; }\n`,
+    "app/Main.tsx": [
+      `import { Widget } from "@acme/ui";`,
+      `import { Gadget } from "@other/ui";`,
+      `export function Main() { return <><Widget /><Gadget /></>; }`,
+    ].join("\n"),
+  });
+  const edges = (await buildProjectIndex(root)).dependencyEdges;
+  assertEdge(edges, "Main", "renders", "Widget");
+  assert.ok(!hasEdge(edges, "Main", "renders", "Gadget"), "a third-party package's Gadget isn't the project's");
+});
+
+test("names a file doesn't import still resolve in the file, then project-wide", () => {
+  const { symbols, edges } = indexFiles({
+    "a.ts": `function local() { return 1; }\nexport function run(): GlobalThing { local(); return shared(); }\n`,
+    "b.ts": `export function local() { return 2; }\nexport function shared() { return 3; }\n`,
+    "globals.d.ts": `interface GlobalThing { id: string }\n`,
+  });
+  const runCalls = edges.filter((e) => e.from === "run" && e.kind === "calls").map((e) => e.to).sort();
+  assert.deepEqual(runCalls, [idIn(symbols, "local", "a.ts"), "shared"].sort(), "same-file local wins");
+  assertEdge(edges, "run", "references", "GlobalThing");
+});
+
+test("resolves imports when project paths use backslashes", () => {
+  const { symbols, edges } = indexFiles({
+    "src\\ui\\Button.tsx": `export function Button() { return <button />; }\n`,
+    "src\\legacy\\Button.tsx": `export function Button() { return <input />; }\n`,
+    "src\\Page.tsx": `import { Button } from "./ui/Button";\nexport function Page() { return <Button />; }\n`,
+  });
+  const renders = edges.filter((e) => e.from === "Page" && e.kind === "renders").map((e) => e.to);
+  assert.deepEqual(renders, [idIn(symbols, "Button", "src\\ui\\Button.tsx")]);
+});
+
+test("hooks get the hook role only in React code", () => {
+  const { symbols, edges } = indexFiles({
+    "config.ts": `export function useConfig() { return load(); }\nfunction load() { return {}; }\n`,
+    "main.ts": `import { useConfig } from "./config";\nexport function main() { return useConfig(); }\n`,
+    "auth.ts": `import { useContext } from "react";\nexport function useAuth() { return useContext(null); }\n`,
+    "session.ts": `import { useAuth } from "./auth";\nexport function useSession() { return useAuth(); }\n`,
+  });
+  assert.equal(find(symbols, "useConfig").role, undefined, "no React evidence in config.ts");
+  assertEdge(edges, "main", "calls", "useConfig");
+  assert.equal(find(symbols, "useAuth").role, "hook", "imports React");
+  assert.equal(find(symbols, "useSession").role, "hook", "composes a project hook");
+  assertEdge(edges, "useSession", "uses", "useAuth");
+});
+
+test("records aliased hooks under their exported names", () => {
+  const { symbols } = indexFiles({
+    "auth.ts": `import { useContext } from "react";\nexport function useAuth() { return useContext(null); }\n`,
+    "Header.tsx": `import { useAuth as useSession } from "./auth";\nimport { useState as useS } from "react";\nexport function Header() { useSession(); useS(0); return <div />; }\n`,
+  });
+  assert.deepEqual(find(symbols, "Header").uses, ["useAuth", "useState"]);
+});
+
+test("wrappers and base classes only make components with React evidence", () => {
+  const { symbols } = indexFiles({
+    "cache.ts": `import { memo } from "./memo";\nfunction fetchUser() { return 1; }\nexport const getUser = memo(fetchUser);\n`,
+    "ecs.ts": `export class Component { update() {} }\nexport class Physics extends Component { update() {} }\n`,
+    "View.tsx": `import * as R from "react";\nexport class View extends R.Component { render() { return null; } }\n`,
+  });
+  assert.equal(find(symbols, "getUser").role, undefined, "lowercase memo() result");
+  assert.equal(find(symbols, "Physics").role, undefined, "the project's own Component base");
+  assert.equal(find(symbols, "View").role, "component", "namespace import of React");
 });
 
 // -- Signatures --
@@ -330,4 +458,41 @@ test("display names of same-named symbols use the role label", async (t) => {
   const index = await buildProjectIndex(root);
   const names = [...index.symbols.values()].map((s) => s.displayName).sort();
   assert.deepEqual(names, ["Card (component)", "Card (type)"]);
+});
+
+test("overloads: display names count by label, qualified names by kind", () => {
+  // Pins and annotations key on qualified names, so those must not change
+  // when a role is detected; display names can use the friendlier label.
+  const { symbols } = indexFiles({
+    "a.tsx": [
+      `export type Card = { id: string };`,
+      `export function Card(props: { id: string }): JSX.Element;`,
+      `export function Card(props: { name: string }): JSX.Element;`,
+      `export function Card(props: any) { return <div />; }`,
+    ].join("\n"),
+  });
+  const names = symbols.map((s) => [s.displayName, s.qualifiedName]);
+  assert.deepEqual(names, [
+    ["Card (type)", "Card#type"],
+    ["Card (function:2)", "Card#function:2"],
+    ["Card (function:3)", "Card#function:3"],
+    ["Card (component)", "Card#function:4"],
+  ]);
+});
+
+test("detects React in .jsx files", () => {
+  const { symbols, edges } = indexFiles({
+    "App.jsx": `import { useState } from "react";\nexport function useToggle() { return useState(false); }\nfunction Child() { return <i />; }\nexport function App() { useToggle(); return <Child />; }\n`,
+  });
+  assert.equal(find(symbols, "App").role, "component");
+  assert.equal(find(symbols, "useToggle").role, "hook");
+  assertEdge(edges, "App", "renders", "Child");
+  assertEdge(edges, "App", "uses", "useToggle");
+});
+
+test("one-line expression bodies over 120 characters are elided", () => {
+  const decl = `label = (user: { first: string; last: string }) => \`\${user.first} \${user.last}\`.trim().toUpperCase().padEnd(40, "-").slice(0, 80)`;
+  assert.ok(decl.length > 120, "the threshold applies to the declaration text");
+  const { symbols } = indexFiles({ "a.ts": `export const ${decl};` });
+  assert.equal(find(symbols, "label").signature, "label = (user: { first: string; last: string }) => …");
 });

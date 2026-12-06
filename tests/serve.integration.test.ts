@@ -280,8 +280,8 @@ class MockBridge extends AgentBridge {
   override getGraph() {
     return {
       nodes: [
-        { id: "foo", name: "foo", kind: "function", filePath: "src/foo.ts", exported: true },
-        { id: "Bar", name: "Bar", kind: "class", filePath: "src/bar.ts", exported: true },
+        { id: "foo", name: "foo", symbolName: "foo", kind: "function", filePath: "src/foo.ts", exported: true },
+        { id: "Bar", name: "Bar", symbolName: "Bar", kind: "class", filePath: "src/bar.ts", exported: true },
       ],
       edges: [{ from: "foo", to: "Bar", kind: "calls" as const }],
     };

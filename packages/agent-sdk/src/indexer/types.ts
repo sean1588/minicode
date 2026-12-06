@@ -75,6 +75,16 @@ export interface DependencyEdge {
   kind: DependencyEdgeKind;
 }
 
+/** What the host knows about the workspace, passed to `resolveDependencies`. */
+export interface DependencyResolutionContext {
+  /**
+   * Names of the workspace's own packages, from its package.json files. In a
+   * monorepo, `import { X } from "@acme/ui"` may name a project symbol;
+   * imports from any other package can't.
+   */
+  workspacePackages: ReadonlySet<string>;
+}
+
 /**
  * Contract for language-specific indexer plugins.
  *
@@ -94,6 +104,7 @@ export interface LanguagePlugin {
   resolveDependencies?(
     symbols: IndexedSymbol[],
     projectFiles: Map<string, string>,
+    context?: DependencyResolutionContext,
   ): DependencyEdge[] | Promise<DependencyEdge[]>;
 }
 

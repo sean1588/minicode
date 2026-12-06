@@ -22,6 +22,7 @@ export function createReadSymbolTool(
 ): ToolDefinition {
   return {
     name: "read_symbol",
+    traits: { symbolInput: true, structural: true, stateSensitive: true },
     description:
       "Read a specific function, class, or type definition by name. " +
       "Returns the symbol's source code, referenced types, callers, and callees. " +

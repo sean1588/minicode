@@ -13,8 +13,9 @@ import type {
 } from "./types.js";
 
 const CACHE_FILENAME = "index.json";
-// Bump when the shape or meaning of indexed data changes (v2: React roles and edges).
-const CACHE_VERSION = 2;
+// Bump when the shape or meaning of indexed data changes (v2: React roles and
+// edges; v3: import-aware edges, React roles only on React evidence).
+const CACHE_VERSION = 3;
 const SKIP_DIRS = new Set(["node_modules", ".git", "dist", "build", "coverage"]);
 
 function hashWorkspacePath(workspaceRoot: string): string {

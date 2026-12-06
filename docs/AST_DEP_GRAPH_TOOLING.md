@@ -142,7 +142,7 @@ Focus boosting expands one hop in both directions across the dependency graph, s
 
 ## 5) How graph + code map power agent tools
 
-When a project index exists, minicode's `createToolRegistry()` (`src/tools/registry.ts`) inserts graph-aware tools (`read_symbol`, `find_references`, `get_dependencies`, `find_path`, `search_code_map`, and `get_component_tree` when the index holds a React component or context) ahead of the SDK's generic file tools.
+When a project index exists, minicode's `createToolRegistry()` (`src/tools/registry.ts`) inserts graph-aware tools (`read_symbol`, `find_references`, `get_dependencies`, `find_path`, `search_code_map`, and `get_component_tree` when the index holds React symbols) ahead of the SDK's generic file tools.
 
 ### 5.1 `read_symbol`
 

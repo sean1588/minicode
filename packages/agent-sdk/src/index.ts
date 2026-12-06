@@ -111,6 +111,7 @@ export type {
   CodeMapResult,
   DependencyEdge,
   DependencyEdgeKind,
+  DependencyResolutionContext,
   IndexedSymbol,
   LanguagePlugin,
   ProjectIndex,

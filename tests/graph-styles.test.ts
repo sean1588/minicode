@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { buildStylesheet, KIND_COLORS, ROLE_STYLES } from '../src/shared/graph-styles.js';
+import { buildStylesheet, KIND_COLORS } from '../src/shared/graph-styles.js';
 
 interface StyleEntry {
   selector: string;
@@ -102,13 +102,15 @@ describe('role styles', () => {
   const styles = buildStylesheet() as StyleEntry[];
   const indexOf = (selector: string) => styles.findIndex((s) => s.selector === selector);
 
-  it('styles each role with its own shape and color', () => {
-    for (const [role, roleStyle] of Object.entries(ROLE_STYLES)) {
+  it('styles each React role with a distinct shape and color', () => {
+    const roles = ['component', 'hook', 'context'];
+    const entries = roles.map((role) => {
       const entry = styles.find((s) => s.selector === `node.role-${role}`);
       assert.ok(entry, `style for node.role-${role} should exist`);
-      assert.equal(entry.style['shape'], roleStyle.shape);
-      assert.equal(entry.style['border-color'], roleStyle.border);
-    }
+      return entry;
+    });
+    assert.equal(new Set(entries.map((e) => e.style['shape'])).size, roles.length);
+    assert.equal(new Set(entries.map((e) => e.style['border-color'])).size, roles.length);
   });
 
   it('places role styles after kind styles and before state styles', () => {
@@ -120,10 +122,13 @@ describe('role styles', () => {
   });
 
   it('grows role nodes on hover by the same amount as plain nodes', () => {
-    for (const [role, roleStyle] of Object.entries(ROLE_STYLES)) {
+    const plain = styles.find((s) => s.selector === 'node')!.style['width'] as number;
+    const plainHover = styles.find((s) => s.selector === 'node.hover-target')!.style['width'] as number;
+    for (const role of ['component', 'hook', 'context']) {
+      const base = styles.find((s) => s.selector === `node.role-${role}`)!.style['width'] as number;
       const hover = styles.find((s) => s.selector === `node.role-${role}.hover-target`);
       assert.ok(hover, `hover style for ${role}`);
-      assert.equal(hover.style['width'], roleStyle.size + 4);
+      assert.equal((hover.style['width'] as number) - base, plainHover - plain);
       assert.ok(indexOf(`node.role-${role}.hover-target`) > indexOf('node.hover-target'));
     }
   });

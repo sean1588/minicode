@@ -383,6 +383,8 @@ test("buildBenchmarkToolTrace extracts assistant tool calls and matching results
   ]);
 });
 
+const STRUCTURAL_TOOLS = new Set(["read_symbol", "find_references", "get_dependencies", "search_code_map", "find_path", "get_component_tree"]);
+
 test("benchmark tool usage summary separates structured tools from file reads", () => {
   const summary = summarizeBenchmarkToolUsage(
     [
@@ -423,6 +425,7 @@ test("benchmark tool usage summary separates structured tools from file reads", 
       },
     ],
     "Done",
+    STRUCTURAL_TOOLS,
   );
 
   assert.equal(summary.total, 5);
@@ -465,6 +468,7 @@ test("benchmark tool usage summary counts shell-based file edits as shellMutatio
       },
     ],
     "Done",
+    STRUCTURAL_TOOLS,
   );
 
   assert.equal(summary.total, 3);
@@ -499,6 +503,7 @@ test("benchmark tool usage summary reports repeated-call stops", () => {
       },
     ],
     "Stopped due to repeated identical tool calls. Please refine the prompt or provide additional constraints.",
+    STRUCTURAL_TOOLS,
   );
 
   assert.equal(summary.repeatedStop, true);

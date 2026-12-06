@@ -11,6 +11,7 @@ import {
   summarizeDocComment,
 } from "../src/tools/search-code-map.js";
 import type { IndexedSymbol } from "../src/indexer/types.js";
+import { REACT_FIXTURE_ROOT } from "./test-utils.js";
 
 test("search_code_map finds symbols by substring", async () => {
   const root = path.resolve(import.meta.dirname, "..");
@@ -264,8 +265,7 @@ test("buildAmbiguityHint stays quiet when only methods accompany the noun (no st
 });
 
 test("search_code_map kind filter also matches roles", async () => {
-  const fixture = path.resolve(import.meta.dirname, "..", "test-programs", "verify-index-react");
-  const tool = createSearchCodeMapTool(await buildProjectIndex(fixture));
+  const tool = createSearchCodeMapTool(await buildProjectIndex(REACT_FIXTURE_ROOT));
 
   const hooks = await tool.execute({ pattern: "use", kind: "hook" });
   assert.match(hooks, /- useFetch \(hook\)/);

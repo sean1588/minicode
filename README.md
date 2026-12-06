@@ -142,15 +142,20 @@ The graph powers:
 
 React isn't a separate language plugin: it is a set of patterns inside `.tsx`/`.jsx`/`.ts`/`.js` files, so the TypeScript plugin detects them (in `src/indexer/plugins/react.ts`) and records them through the SDK's framework-neutral `role` and `uses` symbol fields. Detection is syntactic:
 
-- **Components:** capitalized functions or classes that create elements (JSX or `createElement`), are wrapped in `memo`/`forwardRef` (including `memo(Impl)`), or extend `Component`/`PureComponent`.
-- **Hooks:** `use*` functions.
+- **Components:** capitalized functions that create elements (JSX or `createElement`) or are wrapped in `memo`/`forwardRef` (including `memo(Impl)`), and classes that extend React's `Component`/`PureComponent` (imported from `react` or written `React.Component`).
+- **Hooks:** `use*` functions in React files: files that import a React module, create elements, or call a hook imported from the project. A `useConfig()` in a plain TypeScript project stays a function.
 - **Contexts:** `createContext(...)` variables.
 
-Edges to another file's symbol follow that file's relative imports, so two components with the same name are told apart.
+References follow each file's imports, for every edge kind, not just React ones:
 
-The code map labels symbols by role (`- Header (component)`), and `search_code_map` accepts a role as its `kind` filter. The web UI's graph pane gets a **React** toggle when the project has a component or context. It shows just the component hierarchy, laid out top-down, with hooks and contexts below the components that use them.
+- **Named and default imports** resolve to the exact symbol, through barrel re-exports (`export { X } from`, `export *`, `export { default as X }`).
+- **Package and asset imports** (`@mui/material`, `./logo.svg`) never match a project symbol, even one with the same name.
+- **Path aliases** (`@/components/Button`) are matched to a project file by path suffix.
+- **Sibling packages in a monorepo** (named in a `package.json`) are looked up by name.
 
-`get_component_tree` is registered when the startup index holds a component or context. A project that gains its first component mid-session gets the tool next session.
+The code map labels symbols by role (`- Header (component)`), and `search_code_map` accepts a role as its `kind` filter. The web UI's graph pane gets a **React** toggle when the project has React symbols. It shows just the component hierarchy, laid out top-down, with hooks and contexts below the components that use them.
+
+`get_component_tree` is registered (for the agent and over MCP) when the startup index holds React symbols. A project that gains its first component mid-session gets the tool next session.
 
 Without type checking, some patterns can't be resolved:
 

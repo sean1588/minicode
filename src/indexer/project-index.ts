@@ -7,6 +7,7 @@ import { getSymbolLookupNames, normalizeIndexedSymbols } from "./symbol-names.js
 import type {
   CodeMapResult,
   DependencyEdge,
+  DependencyResolutionContext,
   IndexedSymbol,
   LanguagePlugin,
   ProjectIndex,
@@ -39,6 +40,49 @@ async function collectSourceFiles(
       }
     }
   }
+}
+
+/** Names from the workspace's package.json files (the root's and any nested packages'). */
+async function collectWorkspacePackages(dir: string, names = new Set<string>()): Promise<Set<string>> {
+  let entries;
+  try {
+    entries = await readdir(dir, { withFileTypes: true });
+  } catch {
+    return names;
+  }
+  for (const entry of entries) {
+    const fullPath = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      if (!SKIP_DIRS.has(entry.name) && !entry.name.startsWith(".")) {
+        await collectWorkspacePackages(fullPath, names);
+      }
+    } else if (entry.isFile() && entry.name === "package.json") {
+      try {
+        const { name } = JSON.parse(await readFile(fullPath, "utf8")) as { name?: unknown };
+        if (typeof name === "string" && name.length > 0) names.add(name);
+      } catch {
+        // Not valid JSON: no package name to record.
+      }
+    }
+  }
+  return names;
+}
+
+/** Run every plugin's resolveDependencies over the whole project. */
+async function resolveAllDependencies(
+  plugins: LanguagePlugin[],
+  allSymbols: IndexedSymbol[],
+  projectFiles: Map<string, string>,
+  context: DependencyResolutionContext,
+): Promise<DependencyEdge[]> {
+  const collected: DependencyEdge[] = [];
+  for (const plugin of plugins) {
+    if (!plugin.resolveDependencies) continue;
+    const pluginFiles = filterFilesForPlugin(projectFiles, plugin);
+    if (pluginFiles.size === 0) continue;
+    collected.push(...await plugin.resolveDependencies(allSymbols, pluginFiles, context));
+  }
+  return collected;
 }
 
 function filterFilesForPlugin(
@@ -115,9 +159,13 @@ export function createProjectIndex(
   plugins: LanguagePlugin[],
   projectFiles: Map<string, string>,
   workspaceRoot: string,
+  workspacePackages?: Set<string>,
 ): ProjectIndex {
   let adjacencyFrom = buildAdjacencyFrom(dependencyEdges);
   const root = path.resolve(workspaceRoot);
+  // Read lazily (an index loaded from cache may never re-resolve edges) and
+  // again on a full refresh, since package.json files can change.
+  let packages: Promise<Set<string>> | undefined = workspacePackages && Promise.resolve(workspacePackages);
 
   function rebuildSymbolsMap(): void {
     const normalizedSymbols = normalizeIndexedSymbols(files);
@@ -128,15 +176,13 @@ export function createProjectIndex(
   }
 
   async function rebuildDependencyEdges(): Promise<void> {
-    const allSymbols = [...symbols.values()];
-    const collected: DependencyEdge[] = [];
-    for (const p of plugins) {
-      if (!p.resolveDependencies) continue;
-      const pluginFiles = filterFilesForPlugin(projectFiles, p);
-      if (pluginFiles.size === 0) continue;
-      const edges = await p.resolveDependencies(allSymbols, pluginFiles);
-      collected.push(...edges);
-    }
+    packages ??= collectWorkspacePackages(root);
+    const collected = await resolveAllDependencies(
+      plugins,
+      [...symbols.values()],
+      projectFiles,
+      { workspacePackages: await packages },
+    );
     dependencyEdges.splice(0, dependencyEdges.length, ...collected);
     adjacencyFrom = buildAdjacencyFrom(dependencyEdges);
   }
@@ -148,6 +194,7 @@ export function createProjectIndex(
 
     files.clear();
     projectFiles.clear();
+    packages = undefined;
 
     for (const relPath of sourceFiles) {
       const plugin = getPluginForFile(relPath, plugins);
@@ -397,15 +444,13 @@ export async function buildProjectIndex(
     symbols.set(qualifiedName, symbol);
   }
 
-  const allSymbols = [...symbols.values()];
-  const dependencyEdges: DependencyEdge[] = [];
-  for (const plugin of plugins) {
-    if (!plugin.resolveDependencies) continue;
-    const pluginFiles = filterFilesForPlugin(projectFiles, plugin);
-    if (pluginFiles.size === 0) continue;
-    const edges = await plugin.resolveDependencies(allSymbols, pluginFiles);
-    dependencyEdges.push(...edges);
-  }
+  const workspacePackages = await collectWorkspacePackages(root);
+  const dependencyEdges = await resolveAllDependencies(
+    plugins,
+    [...symbols.values()],
+    projectFiles,
+    { workspacePackages },
+  );
 
   return createProjectIndex(
     symbols,
@@ -414,5 +459,6 @@ export async function buildProjectIndex(
     plugins,
     projectFiles,
     root,
+    workspacePackages,
   );
 }

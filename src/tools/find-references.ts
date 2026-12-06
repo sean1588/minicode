@@ -14,6 +14,7 @@ export function createFindReferencesTool(
 ): ToolDefinition {
   return {
     name: "find_references",
+    traits: { symbolInput: true, structural: true, stateSensitive: true },
     description:
       "Find all symbols that reference or call a given symbol. Use to understand impact before changes. Prefer over search when you know the symbol name.",
     inputSchema: {

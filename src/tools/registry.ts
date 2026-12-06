@@ -16,7 +16,8 @@ import { createGetDependenciesTool } from "./get-dependencies.js";
 import { createReadSymbolTool } from "./read-symbol.js";
 import { createFindPathTool } from "./find-path.js";
 import { createSearchCodeMapTool } from "./search-code-map.js";
-import { createGetComponentTreeTool, hasReactSymbols } from "./get-component-tree.js";
+import { hasReactStructure } from "../shared/react-graph.js";
+import { createGetComponentTreeTool } from "./get-component-tree.js";
 import { buildPostEditDiagnostic } from "./post-edit-diagnostics.js";
 
 export { ToolRegistry };
@@ -81,18 +82,26 @@ export function createToolRegistry(
     process.env.MINICODE_TOOL_PROFILE !== "file-search-only";
 
   if (includeGraphTools && projectIndex) {
-    tools.splice(1, 0, createReadSymbolTool(config, projectIndex));
-    tools.splice(2, 0, createFindReferencesTool(projectIndex));
-    tools.splice(3, 0, createGetDependenciesTool(projectIndex));
-    tools.splice(4, 0, createFindPathTool(projectIndex));
-    tools.splice(5, 0, createSearchCodeMapTool(projectIndex));
-    // React-only tool, registered when the startup index holds a component or
-    // context so other projects don't pay for its schema. A project that
-    // gains its first component mid-session gets the tool next session.
-    if (hasReactSymbols(projectIndex)) {
-      tools.splice(6, 0, createGetComponentTreeTool(projectIndex));
-    }
+    // Right after read_file, so models see the structural tools first.
+    tools.splice(
+      1,
+      0,
+      createReadSymbolTool(config, projectIndex),
+      createFindReferencesTool(projectIndex),
+      createGetDependenciesTool(projectIndex),
+      createFindPathTool(projectIndex),
+      createSearchCodeMapTool(projectIndex),
+      // React-only tool, registered when the startup index holds React
+      // symbols so other projects don't pay for its schema. A project that
+      // gains its first component mid-session gets the tool next session.
+      ...(hasReactStructure(projectIndex.symbols.values()) ? [createGetComponentTreeTool(projectIndex)] : []),
+    );
   }
 
   return new ToolRegistry(tools);
+}
+
+/** Names of a registry's structural (graph-aware) tools; see ToolTraits. */
+export function getStructuralToolNames(registry: ToolRegistry): Set<string> {
+  return new Set(registry.getDefinitions().filter((tool) => tool.traits?.structural).map((tool) => tool.name));
 }

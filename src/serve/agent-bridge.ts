@@ -34,6 +34,7 @@ import {
   saveSession,
 } from "../session/session-store.js";
 import { getSymbolDisplayName, getSymbolKindLabel } from "../indexer/symbol-names.js";
+import { hasReactStructure } from "../shared/react-graph.js";
 import { createGetComponentTreeTool } from "../tools/get-component-tree.js";
 import type { ServerMessage } from "./types.js";
 
@@ -650,6 +651,11 @@ export class AgentBridge {
     return this.projectIndex !== undefined;
   }
 
+  /** Whether the index holds React symbols (gates the React tools). */
+  hasReactStructure(): boolean {
+    return this.projectIndex !== undefined && hasReactStructure(this.projectIndex.symbols.values());
+  }
+
   /** get_component_tree output for MCP clients; undefined without an index. */
   async getComponentTree(name?: string, depth?: number): Promise<string | undefined> {
     if (!this.projectIndex) return undefined;
@@ -733,15 +739,17 @@ export class AgentBridge {
     if (!this.projectIndex) return undefined;
     const matches = this.projectIndex.getSymbolMatches(symbolName);
     if (matches.length !== 1) return undefined;
-    const cone = this.projectIndex.getDependencyCone(matches[0]!.qualifiedName, depth);
-    if (cone.length === 0) return undefined;
-    return cone.map((sym) => ({
-      name: getSymbolDisplayName(sym),
-      qualifiedName: sym.qualifiedName,
-      kind: sym.kind,
-      filePath: sym.filePath,
-      signature: sym.signature,
-    }));
+    const target = matches[0]!.qualifiedName;
+    // The cone starts with the symbol itself; list only what it depends on.
+    return this.projectIndex.getDependencyCone(target, depth)
+      .filter((sym) => sym.qualifiedName !== target)
+      .map((sym) => ({
+        name: getSymbolDisplayName(sym),
+        qualifiedName: sym.qualifiedName,
+        kind: getSymbolKindLabel(sym),
+        filePath: sym.filePath,
+        signature: sym.signature,
+      }));
   }
 
   getReferences(symbolName: string) {
@@ -773,7 +781,10 @@ export class AgentBridge {
     if (!this.projectIndex) return undefined;
     const nodes: Array<{
       id: string;
+      /** Display name, disambiguated when names collide (`Card (component)`). */
       name: string;
+      /** The symbol's own name, as code refers to it (`Card`). */
+      symbolName: string;
       kind: string;
       filePath: string;
       exported: boolean;
@@ -786,6 +797,7 @@ export class AgentBridge {
       nodes.push({
         id: sym.qualifiedName,
         name: getSymbolDisplayName(sym),
+        symbolName: sym.name,
         kind: sym.kind,
         filePath: sym.filePath,
         exported: sym.exported,
@@ -883,12 +895,7 @@ export class AgentBridge {
     if (this.annotations.size === 0) return result;
     const inp = input as Record<string, unknown>;
 
-    if (
-      toolName === "read_symbol" ||
-      toolName === "find_references" ||
-      toolName === "get_dependencies" ||
-      toolName === "get_component_tree"
-    ) {
+    if (this.toolRegistry?.getTraits(toolName).symbolInput) {
       const symName = (inp.name ?? inp.symbol ?? inp.query) as string | undefined;
       if (!symName) return result;
       // Try direct match, then resolve via index

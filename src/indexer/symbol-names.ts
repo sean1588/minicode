@@ -5,8 +5,16 @@ import type { IndexedSymbol } from "./types.js";
  * React `component`, `hook` or `context`) when it has one, otherwise its
  * syntactic kind.
  */
-export function getSymbolKindLabel(symbol: IndexedSymbol): string {
+export function getSymbolKindLabel(symbol: { kind: string; role?: string | undefined }): string {
   return symbol.role ?? symbol.kind;
+}
+
+/**
+ * Name without the disambiguation suffix: "Button", not
+ * "Button#function@src/a.tsx:3", for output that shows the location anyway.
+ */
+export function getSymbolBaseName(symbol: IndexedSymbol): string {
+  return symbol.originalQualifiedName ?? symbol.qualifiedName;
 }
 
 function dedupe(values: string[]): string[] {
@@ -83,7 +91,7 @@ export function normalizeIndexedSymbols(
   const groupedByBaseName = new Map<string, IndexedSymbol[]>();
 
   for (const symbol of allSymbols) {
-    const baseName = symbol.originalQualifiedName ?? symbol.qualifiedName;
+    const baseName = getSymbolBaseName(symbol);
     symbol.originalQualifiedName = baseName;
     symbol.displayName = symbol.displayName ?? baseName;
     symbol.aliases = dedupe([

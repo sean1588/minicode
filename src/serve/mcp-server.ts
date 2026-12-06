@@ -26,7 +26,7 @@ const transports = new Map<string, StreamableHTTPServerTransport>();
 /**
  * Create and configure an McpServer with minicode's tools and resources.
  */
-function createMcpServer(bridge: AgentBridge, emit: (msg: ServerMessage) => void): McpServer {
+export function createMcpServer(bridge: AgentBridge, emit: (msg: ServerMessage) => void): McpServer {
   const server = new McpServer(
     { name: "minicode", version: "0.2.0" },
     { capabilities: { tools: {}, resources: {} } },
@@ -40,7 +40,9 @@ function createMcpServer(bridge: AgentBridge, emit: (msg: ServerMessage) => void
     fn: () => Promise<T>,
   ): Promise<T> {
     const start = Date.now();
-    emit({ type: "tool_call_start", name: toolName, input });
+    // MCP tools that take a symbol all call it `name`.
+    const symbol = typeof input.name === "string" ? input.name : undefined;
+    emit({ type: "tool_call_start", name: toolName, input, ...(symbol && { symbol }) });
 
     return fn().then(
       (result) => {
@@ -249,7 +251,7 @@ function createMcpServer(bridge: AgentBridge, emit: (msg: ServerMessage) => void
         const lines = [
           heading,
           ...matches.map((s) =>
-            `  - ${s.name} (${s.role ?? s.kind}) — ${s.filePath}:${s.startLine} — qualified: ${s.qualifiedName}${s.signature ? `\n    ${s.signature}` : ""}`,
+            `  - ${s.name} (${getSymbolKindLabel(s)}) — ${s.filePath}:${s.startLine} — qualified: ${s.qualifiedName}${s.signature ? `\n    ${s.signature}` : ""}`,
           ),
         ];
 
@@ -258,23 +260,45 @@ function createMcpServer(bridge: AgentBridge, emit: (msg: ServerMessage) => void
     },
   );
 
-  server.tool(
-    "get_component_tree",
-    "React structure: for a component, its render tree with the hooks and contexts each component uses; for a hook, which components use it; for a context, who provides and consumes it. Omit name for an overview of root components.",
-    {
-      name: z.string().optional().describe("Component, hook, or context name. Omit to list root components."),
-      depth: z.number().optional().describe("How many levels of rendered children to expand (default 3, max 10)"),
-    },
-    async ({ name, depth }) => {
-      return wrapToolCall("get_component_tree", { name, depth }, async () => {
-        const text = await bridge.getComponentTree(name, depth);
-        if (text === undefined) {
-          return { content: [{ type: "text" as const, text: "No project index available." }], isError: true };
-        }
-        return { content: [{ type: "text" as const, text }] };
-      });
-    },
-  );
+  // React-only, like the agent's tool registry: offered when the index holds
+  // React symbols as the MCP session starts.
+  if (bridge.hasReactStructure()) {
+    server.tool(
+      "get_component_tree",
+      "React structure: for a component, its render tree with the hooks and contexts each component uses; for a hook, which components use it; for a context, who provides and consumes it. Omit name for an overview of root components.",
+      {
+        name: z.string().optional().describe("Component, hook, or context name. Omit to list root components."),
+        depth: z.number().optional().describe("How many levels of rendered children to expand (default 3, max 10)"),
+      },
+      async ({ name, depth }) => {
+        return wrapToolCall("get_component_tree", { name, depth }, async () => {
+          let target: string | undefined;
+          let annotations: string[] = [];
+          if (name !== undefined && name.trim().length > 0) {
+            const resolution = resolveSymbolInput(bridge, name);
+            if (resolution.status === "missing") {
+              return { content: [{ type: "text" as const, text: `Symbol "${name}" not found in the project index.` }], isError: true };
+            }
+            if (resolution.status === "ambiguous") {
+              return {
+                content: [{ type: "text" as const, text: formatAmbiguousSymbolMatches("get_component_tree", name, resolution.matches) }],
+                isError: true,
+              };
+            }
+            target = resolution.symbol.qualifiedName;
+            annotations = bridge.getAnnotationsForSymbol(target);
+          }
+
+          const text = await bridge.getComponentTree(target, depth);
+          if (text === undefined) {
+            return { content: [{ type: "text" as const, text: "No project index available." }], isError: true };
+          }
+          const suffix = annotations.length > 0 ? `\n\n[User annotation: ${annotations.join("; ")}]` : "";
+          return { content: [{ type: "text" as const, text: text + suffix }] };
+        });
+      },
+    );
+  }
 
   server.tool(
     "find_path",

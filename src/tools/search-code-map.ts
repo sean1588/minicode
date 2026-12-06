@@ -101,6 +101,7 @@ export function createSearchCodeMapTool(
 ): ToolDefinition {
   return {
     name: "search_code_map",
+    traits: { symbolInput: true, structural: true, stateSensitive: true },
     description:
       "Search the full project index for symbols by name or substring. " +
       "Use when the code map is truncated and you need to find a symbol not listed. " +

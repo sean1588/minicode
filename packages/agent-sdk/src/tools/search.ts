@@ -122,6 +122,7 @@ function getOptionalString(
 export function createSearchTool(options: SearchToolOptions): ToolDefinition {
   return {
     name: "search",
+    traits: { stateSensitive: true },
     description:
       "Search file contents using ripgrep. Use when you don't know the symbol name.",
     inputSchema: {

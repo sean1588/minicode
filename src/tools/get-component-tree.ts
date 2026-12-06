@@ -1,12 +1,8 @@
 import type { ToolDefinition } from "@sean.holung/minicode-sdk";
 import { expectOptionalNumber } from "@sean.holung/minicode-sdk";
-import { getSymbolDisplayName } from "../indexer/symbol-names.js";
+import { getSymbolBaseName, getSymbolDisplayName, getSymbolKindLabel } from "../indexer/symbol-names.js";
 import type { DependencyEdge, IndexedSymbol, ProjectIndex } from "../indexer/types.js";
-import {
-  REACT_EDGE_KINDS,
-  findReactRootComponents,
-  hasReactStructure,
-} from "../shared/react-graph.js";
+import { REACT_EDGE_KINDS, findRootComponents } from "../shared/react-graph.js";
 import {
   formatAmbiguousSymbolMatches,
   resolveSymbolInput,
@@ -16,11 +12,6 @@ const DEFAULT_DEPTH = 3;
 const MAX_DEPTH = 10;
 const MAX_TREE_LINES = 150;
 const MAX_LISTED = 40;
-
-/** Whether the index holds a React component or context (see hasReactStructure). */
-export function hasReactSymbols(projectIndex: ProjectIndex): boolean {
-  return hasReactStructure(projectIndex.symbols.values());
-}
 
 interface ReactEdgeIndex {
   outgoing: Map<string, DependencyEdge[]>;
@@ -50,14 +41,6 @@ function sourcesOf(index: ReactEdgeIndex, to: string, kind: DependencyEdge["kind
 
 function location(symbol: IndexedSymbol): string {
   return `${symbol.filePath}:${symbol.startLine}`;
-}
-
-/**
- * Name without the disambiguation suffix ("Button", not "Button (component
- * in src/a.tsx:3)"), for lines that print the location next to it anyway.
- */
-function baseName(symbol: IndexedSymbol): string {
-  return symbol.originalQualifiedName ?? symbol.qualifiedName;
 }
 
 function nameOf(projectIndex: ProjectIndex, qualifiedName: string): string {
@@ -92,10 +75,11 @@ function formatComponentTree(
   depth: number,
 ): string {
   const lines: string[] = [];
-  // Components whose children were listed. Only these are collapsed on a
-  // repeat visit; one cut off by the depth limit is expanded where it recurs
-  // at a shallower level.
-  const expanded = new Set<string>();
+  // Components whose children were listed, with the shallowest level they
+  // were listed at. A repeat at that level or deeper adds nothing (the
+  // earlier listing went at least as deep), so it collapses; a repeat
+  // nearer the root can show levels the earlier listing cut off.
+  const expandedAt = new Map<string, number>();
   let truncated = false;
 
   function visit(id: string, level: number, ancestors: Set<string>): void {
@@ -109,13 +93,14 @@ function formatComponentTree(
       lines.push(`${indent}- ${id}`);
       return;
     }
-    const label = `${indent}- ${baseName(symbol)} (${location(symbol)})`;
+    const label = `${indent}- ${getSymbolBaseName(symbol)} (${location(symbol)})`;
     if (ancestors.has(id)) {
       lines.push(`${label} [recursive]`);
       return;
     }
     const children = targetsOf(index, id, "renders");
-    if (expanded.has(id) && children.length > 0) {
+    const listedAt = expandedAt.get(id);
+    if (listedAt !== undefined && listedAt <= level && children.length > 0) {
       lines.push(`${label} [subtree shown above]`);
       return;
     }
@@ -125,7 +110,7 @@ function formatComponentTree(
       lines.push(`${indent}  … renders ${children.length} more (increase depth to expand)`);
       return;
     }
-    expanded.add(id);
+    expandedAt.set(id, Math.min(level, listedAt ?? level));
     const nextAncestors = new Set(ancestors).add(id);
     for (const child of children) {
       visit(child, level + 1, nextAncestors);
@@ -210,15 +195,10 @@ function formatOverview(projectIndex: ProjectIndex, index: ReactEdgeIndex): stri
     ].join("\n");
   }
 
-  const roleNodes = new Map(
-    [...projectIndex.symbols.values()].map((symbol) => [symbol.qualifiedName, symbol]),
-  );
-  const graphEdges = projectIndex.dependencyEdges.map((edge) => ({
-    source: edge.from,
-    target: edge.to,
-    kind: edge.kind,
-  }));
-  const roots = findReactRootComponents(roleNodes, graphEdges)
+  const roots = findRootComponents(
+    components.map((symbol) => symbol.qualifiedName),
+    (id) => targetsOf(index, id, "renders"),
+  )
     .map((id) => projectIndex.symbols.get(id))
     .filter((symbol): symbol is IndexedSymbol => symbol !== undefined);
   const lines = listSymbols(
@@ -228,7 +208,7 @@ function formatOverview(projectIndex: ProjectIndex, index: ReactEdgeIndex): stri
   return [
     heading,
     "",
-    "Root components (not rendered by any other component in the project):",
+    "Root components (not rendered by any other component in the project; one per render cycle):",
     ...lines,
     "",
     "Call get_component_tree with a component name to see its render tree.",
@@ -240,6 +220,7 @@ export function createGetComponentTreeTool(
 ): ToolDefinition {
   return {
     name: "get_component_tree",
+    traits: { symbolInput: true, structural: true, stateSensitive: true },
     description:
       "React structure: for a component, its render tree (which components it renders, recursively) with the hooks and contexts each one uses. For a hook, which components use it; for a context, who provides and consumes it. Omit name for an overview of root components. Prefer over reading component files one by one.",
     inputSchema: {
@@ -284,7 +265,7 @@ export function createGetComponentTreeTool(
         case "context":
           return formatContext(projectIndex, index, symbol);
         default:
-          return `"${getSymbolDisplayName(symbol)}" (${symbol.kind}) is not a React component, hook, or context. Use get_dependencies or find_references instead.`;
+          return `"${getSymbolDisplayName(symbol)}" (${getSymbolKindLabel(symbol)}) is not a React component, hook, or context. Use get_dependencies or find_references instead.`;
       }
     },
   };

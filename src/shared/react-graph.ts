@@ -2,40 +2,58 @@
 // and nodes it shows, and how it seeds the initial component tree.
 // Kept free of browser globals so it can be unit tested.
 
-import type { GraphSelectionEdgeLike } from './graph-selection.js';
+import type { GraphSelectionEdgeLike } from "./graph-selection.js";
 
 export const REACT_EDGE_KINDS: ReadonlySet<string> = new Set([
-  'renders',
-  'uses',
-  'provides',
-  'consumes',
+  "renders",
+  "uses",
+  "provides",
+  "consumes",
 ]);
 
+/** The roles the indexer gives React symbols. */
+export const REACT_ROLES: ReadonlySet<string> = new Set(["component", "hook", "context"]);
+
 export interface ReactGraphNodeLike {
+  /** The symbol's own name (`useAuth`), not its disambiguated display name. */
+  symbolName?: string | undefined;
   role?: string | undefined;
 }
 
 export function isReactGraphNode(node: ReactGraphNodeLike | undefined): boolean {
-  return Boolean(node?.role);
+  return node?.role !== undefined && REACT_ROLES.has(node.role);
 }
 
 /**
- * Whether a project has React structure worth a dedicated view or tool: a
- * component or a context. Hooks alone don't count, since any `useX` function
- * gets the hook role (e.g. Vue composables) without React being involved.
+ * Whether a project has React structure worth a dedicated view or tool. The
+ * indexer only assigns React roles on React evidence (a React import, JSX),
+ * so any React symbol counts, a hooks-only library included.
  */
 export function hasReactStructure(nodes: Iterable<ReactGraphNodeLike>): boolean {
   for (const node of nodes) {
-    if (node.role === 'component' || node.role === 'context') return true;
+    if (isReactGraphNode(node)) return true;
   }
   return false;
+}
+
+/**
+ * Whether navigating to `ids` needs the full symbol view: some id is a
+ * symbol the current view (`viewNodes`) leaves out. Unknown ids don't count,
+ * since no view could show them.
+ */
+export function needsFullView(
+  ids: readonly string[],
+  viewNodes: ReadonlyMap<string, unknown>,
+  allNodes: ReadonlyMap<string, unknown>,
+): boolean {
+  return ids.some((id) => allNodes.has(id) && !viewNodes.has(id));
 }
 
 export function filterReactEdges<T extends GraphSelectionEdgeLike>(edges: readonly T[]): T[] {
   return edges.filter((edge) => REACT_EDGE_KINDS.has(edge.kind));
 }
 
-/** The nodes React mode shows: those with a role. */
+/** The nodes React mode shows: those with a React role. */
 export function selectReactNodes<N extends ReactGraphNodeLike>(
   nodes: ReadonlyMap<string, N>,
 ): Map<string, N> {
@@ -56,7 +74,7 @@ export function selectReactEdges<T extends GraphSelectionEdgeLike>(
 }
 
 export interface HookChip {
-  /** Hook name as called, e.g. `useAuth` or `useState`. */
+  /** Hook name as recorded by the indexer, e.g. `useAuth` or `useState`. */
   name: string;
   /** Graph node id of the project hook it resolved to, if any. */
   target?: string;
@@ -64,21 +82,22 @@ export interface HookChip {
 
 /**
  * Chips for the hooks a symbol uses. A name links to the hook node the
- * indexer resolved it to (the symbol's `uses` edge), so a project with two
- * `useAuth` hooks links to the one actually called; React's own hooks and
- * other unresolved names stay plain.
+ * indexer resolved the call to (the symbol's `uses` edge), so a project with
+ * two `useAuth` hooks links to the one actually called. The indexer records
+ * an aliased hook (`useAuth as useSession`) under its exported name, so it
+ * matches its target too. React's own hooks stay plain.
  */
 export function resolveHookChips<T extends GraphSelectionEdgeLike>(
   nodeId: string,
   uses: readonly string[],
   edges: readonly T[],
+  nodes: ReadonlyMap<string, ReactGraphNodeLike>,
 ): HookChip[] {
   const targets = new Map<string, string>();
   for (const edge of edges) {
-    if (edge.source !== nodeId || edge.kind !== 'uses') continue;
-    // Disambiguated ids look like `useAuth#function@src/a.ts:3`.
-    const name = edge.target.split('#')[0] ?? edge.target;
-    if (!targets.has(name)) targets.set(name, edge.target);
+    if (edge.source !== nodeId || edge.kind !== "uses") continue;
+    const name = nodes.get(edge.target)?.symbolName;
+    if (name && !targets.has(name)) targets.set(name, edge.target);
   }
   return uses.map((name) => {
     const target = targets.get(name);
@@ -87,29 +106,64 @@ export function resolveHookChips<T extends GraphSelectionEdgeLike>(
 }
 
 /**
- * Components that no other component renders: the tops of the component
- * hierarchy. Renders from non-components (e.g. a `renderRow` helper) don't
- * count. Sorted by how many components they render (largest trees first),
- * then by id for stable output.
+ * The tops of a component hierarchy, given the components and what each
+ * renders (in any edge shape): components no other component renders,
+ * largest trees first (by how many components they render), then by id.
+ * Self-renders (recursive components) don't count. Components that only
+ * cycles reach (`A` renders `B` renders `A`) get one root per cycle, so
+ * every component hangs under some root.
+ */
+export function findRootComponents(
+  componentIds: Iterable<string>,
+  rendersOf: (id: string) => readonly string[],
+): string[] {
+  const children = new Map<string, string[]>();
+  const rendered = new Set<string>();
+  for (const id of componentIds) {
+    const kids = rendersOf(id).filter((kid) => kid !== id);
+    children.set(id, kids);
+    for (const kid of kids) rendered.add(kid);
+  }
+  const components = [...children.keys()].sort(
+    (a, b) => children.get(b)!.length - children.get(a)!.length || a.localeCompare(b),
+  );
+
+  const roots = components.filter((id) => !rendered.has(id));
+  const reached = new Set<string>();
+  const reach = (start: string): void => {
+    const stack = [start];
+    while (stack.length > 0) {
+      const id = stack.pop()!;
+      if (reached.has(id)) continue;
+      reached.add(id);
+      stack.push(...(children.get(id) ?? []));
+    }
+  };
+  roots.forEach(reach);
+  for (const id of components) {
+    if (reached.has(id)) continue;
+    roots.push(id);
+    reach(id);
+  }
+  return roots;
+}
+
+/**
+ * findRootComponents over graph nodes and `{source, target, kind}` edges.
+ * Renders from non-components (a `renderRow` helper) don't count.
  */
 export function findReactRootComponents<T extends GraphSelectionEdgeLike>(
   nodes: ReadonlyMap<string, ReactGraphNodeLike>,
   edges: readonly T[],
 ): string[] {
-  const rendered = new Set<string>();
-  const childCounts = new Map<string, number>();
+  const renders = new Map<string, string[]>();
   for (const edge of edges) {
-    if (edge.kind !== 'renders' || nodes.get(edge.source)?.role !== 'component') continue;
-    rendered.add(edge.target);
-    childCounts.set(edge.source, (childCounts.get(edge.source) ?? 0) + 1);
+    if (edge.kind !== "renders") continue;
+    const list = renders.get(edge.source);
+    if (list) list.push(edge.target); else renders.set(edge.source, [edge.target]);
   }
-  const roots: string[] = [];
-  for (const [id, node] of nodes) {
-    if (node.role === 'component' && !rendered.has(id)) roots.push(id);
-  }
-  return roots.sort((a, b) =>
-    (childCounts.get(b) ?? 0) - (childCounts.get(a) ?? 0) || a.localeCompare(b),
-  );
+  const components = [...nodes].filter(([, node]) => node.role === "component").map(([id]) => id);
+  return findRootComponents(components, (id) => renders.get(id) ?? []);
 }
 
 export interface ReactSeedSelection<T> {
@@ -230,17 +284,17 @@ export function computeHierarchyLayout<T extends GraphSelectionEdgeLike>(
   }
 
   // Drop back edges (found by DFS from parentless nodes first) to get a DAG.
-  const state = new Map<string, 'visiting' | 'done'>();
+  const state = new Map<string, "visiting" | "done">();
   const dagChildren = new Map<string, string[]>(nodeIds.map((id) => [id, []]));
   const dfs = (id: string): void => {
-    state.set(id, 'visiting');
+    state.set(id, "visiting");
     for (const child of children.get(id)!) {
       const childState = state.get(child);
-      if (childState === 'visiting') continue; // back edge: closes a cycle
+      if (childState === "visiting") continue; // back edge: closes a cycle
       dagChildren.get(id)!.push(child);
       if (!childState) dfs(child);
     }
-    state.set(id, 'done');
+    state.set(id, "done");
   };
   const starts = [
     ...nodeIds.filter((id) => parents.get(id)!.length === 0),

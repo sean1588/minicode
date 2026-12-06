@@ -42,6 +42,7 @@ interface LanguagePlugin {
   resolveDependencies?(
     symbols: IndexedSymbol[],
     projectFiles: Map<string, string>,
+    context?: DependencyResolutionContext,
   ): DependencyEdge[] | Promise<DependencyEdge[]>;
 }
 ```
@@ -66,6 +67,8 @@ Parse the file content and return an array of extracted symbols. This is the cor
 ### `resolveDependencies?` (optional)
 
 If implemented, returns directed edges between symbols. Used for `find_references` and `get_dependencies`. Not required for a basic plugin.
+
+The optional `context.workspacePackages` holds the names of the workspace's own packages (from its `package.json` files). A plugin can use it to tell an import from a sibling package in a monorepo, which may name a project symbol, apart from a third-party import, which can't.
 
 ---
 

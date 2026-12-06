@@ -1,5 +1,6 @@
 import {
   compareGraphNodeIds,
+  getGraphNodeKindLabel,
   getGraphNodeLabel,
   matchesGraphNodeQuery,
   type GraphSymbolNodeLike,
@@ -118,7 +119,7 @@ export function buildGraphSearchResults({
         id,
         label: getGraphNodeLabel(node, id),
         subtitle: getGraphNodeFilePath(node),
-        kind: (node.role || node.kind || "symbol").toLowerCase(),
+        kind: getGraphNodeKindLabel(node).toLowerCase(),
       };
     });
 

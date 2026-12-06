@@ -5,6 +5,15 @@ export interface GraphSymbolNodeLike {
   exported?: boolean;
 }
 
+/**
+ * Kind label for a graph node: its framework role (React component, hook,
+ * context) when it has one, otherwise its syntactic kind. The graph's
+ * counterpart of getSymbolKindLabel.
+ */
+export function getGraphNodeKindLabel(node: { kind?: string | undefined; role?: string | undefined }): string {
+  return node.role || node.kind || "symbol";
+}
+
 function dedupe(values: string[]): string[] {
   return [...new Set(values.filter((value) => value.length > 0))];
 }

@@ -3,7 +3,7 @@ import { test } from "node:test";
 
 import { buildProjectIndex } from "../src/indexer/project-index.js";
 import { AgentBridge } from "../src/serve/agent-bridge.js";
-import { REACT_FIXTURE_ROOT } from "./react-test-utils.js";
+import { REACT_FIXTURE_ROOT } from "./test-utils.js";
 
 async function bridgeWithFixture(): Promise<AgentBridge> {
   const bridge = new AgentBridge(() => {}, false);

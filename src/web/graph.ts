@@ -29,12 +29,14 @@ import {
   buildReactSeedSelection,
   computeHierarchyLayout,
   hasReactStructure,
+  needsFullView,
   resolveHookChips,
   selectReactEdges,
   selectReactNodes,
 } from '../shared/react-graph.ts';
 import {
   compareGraphNodeIds,
+  getGraphNodeKindLabel,
   getGraphNodeLabel,
   resolveGraphNodeIds,
 } from '../shared/graph-symbols.ts';
@@ -83,6 +85,7 @@ interface CyEvent {
 interface GraphNode {
   id?: string;
   name?: string;
+  symbolName?: string;
   qualifiedName?: string;
   kind?: string;
   filePath?: string;
@@ -142,6 +145,7 @@ let viewMode: GraphViewMode = 'symbols';
 // edges touching that node, for O(1) neighbor lookup), its files, and its
 // search candidates in rank order.
 let viewNodes = new Map<string, GraphNode>();
+let viewEdges: GraphEdge[] = [];
 let edgeIndex = new Map<string, GraphEdge[]>();
 let fileToSymbolIds = new Map<string, string[]>();
 let viewSymbolIds: string[] = [];
@@ -172,18 +176,28 @@ const LAYOUT_OPTIONS: Record<string, unknown> = {
   padding: 50,
 };
 
+interface GraphView {
+  nodes: Map<string, GraphNode>;
+  edges: GraphEdge[];
+}
+
 /** Everything that differs between view modes. */
 interface GraphViewModeSpec {
+  /** Toolbar button that switches to this mode, if it has one. */
+  buttonId?: string;
+  /** Whether the snapshot has anything for this mode to show. */
+  isAvailable(nodes: ReadonlyMap<string, GraphNode>): boolean;
   /** The snapshot's nodes and edges this mode can show. */
-  select(): { nodes: Map<string, GraphNode>; edges: GraphEdge[] };
-  /** Fill an empty canvas. */
-  seed(): void;
+  select(): GraphView;
+  /** Fill an empty canvas from what `select` returned. */
+  seed(view: GraphView): void;
   layoutOptions(cyInst: CyInstance): Record<string, unknown>;
   searchPlaceholder: string;
 }
 
 const VIEW_MODES: Record<GraphViewMode, GraphViewModeSpec> = {
   symbols: {
+    isAvailable: () => true,
     select: () => ({ nodes: graphNodes, edges: graphEdges }),
     seed: () => seedPinnedSymbolsOrOnboarding(
       graphNodes.size === 0
@@ -194,11 +208,13 @@ const VIEW_MODES: Record<GraphViewMode, GraphViewModeSpec> = {
     searchPlaceholder: 'Search symbols or files...',
   },
   react: {
+    buttonId: 'graph-react-mode',
+    isAvailable: (nodes) => hasReactStructure(nodes.values()),
     select: () => {
       const nodes = selectReactNodes(graphNodes);
       return { nodes, edges: selectReactEdges(graphEdges, nodes) };
     },
-    seed: () => seedReactHierarchy(),
+    seed: (view) => seedReactHierarchy(view),
     layoutOptions: (cyInst) => buildReactLayoutOptions(cyInst),
     searchPlaceholder: 'Search components, hooks, contexts or files...',
   },
@@ -368,7 +384,7 @@ function applyGraphSnapshot(graphData: GraphResponse, focusData: FocusResponse):
     target: e.target || e.to || '',
     kind: (e.kind || e.type || 'references').toLowerCase(),
   })).filter((edge) => edge.source && edge.target);
-  syncReactModeAvailability();
+  syncViewModeAvailability();
   rebuildViewData();
 
   pinnedNames.clear();
@@ -403,6 +419,7 @@ function resetAnalysisForGraphRefresh(): void {
 function renderGraphAfterDataRefresh(previousVisibleIds: string[], preserveVisible: boolean): void {
   if (!cy) return;
 
+  const hadCapNotice = document.querySelector('#cy .graph-notice') !== null;
   clearCanvas();
 
   const visibleIds = preserveVisible
@@ -414,7 +431,10 @@ function renderGraphAfterDataRefresh(previousVisibleIds: string[], preserveVisib
   }
   connectExistingNodes();
 
-  if (cy.nodes().length > 0) {
+  const shown = cy.nodes().length;
+  if (shown > 0) {
+    // The view is still capped: keep saying so.
+    if (hadCapNotice && shown < viewNodes.size) showReactCapNotice(shown);
     refreshAnalysisGraphState();
     runLayout();
     return;
@@ -425,7 +445,7 @@ function renderGraphAfterDataRefresh(previousVisibleIds: string[], preserveVisib
 
 /** Seed an empty canvas for the current view mode. */
 function seedViewOrOnboarding(): void {
-  VIEW_MODES[viewMode].seed();
+  VIEW_MODES[viewMode].seed({ nodes: viewNodes, edges: viewEdges });
 }
 
 /** Remove everything from the canvas, with the detail panel and notices. */
@@ -437,12 +457,14 @@ function clearCanvas(): void {
   clearGraphNotice();
 }
 
-/** Only offer React mode when the index holds a React component or context. */
-function syncReactModeAvailability(): void {
-  const button = document.getElementById('graph-react-mode');
-  const available = hasReactStructure(graphNodes.values());
-  button?.classList.toggle('hidden', !available);
-  if (!available && viewMode === 'react') {
+/** Offer only the modes the snapshot has something for; leave one that has nothing. */
+function syncViewModeAvailability(): void {
+  for (const spec of Object.values(VIEW_MODES)) {
+    if (spec.buttonId) {
+      document.getElementById(spec.buttonId)?.classList.toggle('hidden', !spec.isAvailable(graphNodes));
+    }
+  }
+  if (!VIEW_MODES[viewMode].isAvailable(graphNodes)) {
     viewMode = 'symbols';
     syncReactModeButton();
   }
@@ -462,6 +484,7 @@ function syncReactModeButton(): void {
 function rebuildViewData(): void {
   const { nodes, edges } = VIEW_MODES[viewMode].select();
   viewNodes = nodes;
+  viewEdges = edges;
   edgeIndex = buildGraphEdgeIndex(edges);
   fileToSymbolIds = buildGraphFileIndex(nodes);
   viewSymbolIds = [...nodes.keys()].sort().sort((a, b) => compareGraphNodeIds(a, b, graphNodes));
@@ -486,8 +509,7 @@ function setViewMode(mode: GraphViewMode, { seed = true }: { seed?: boolean } = 
  * finding) switches to the full symbol view instead of doing nothing.
  */
 function ensureViewShows(ids: readonly string[]): void {
-  if (ids.every((id) => viewNodes.has(id) || !graphNodes.has(id))) return;
-  setViewMode('symbols', { seed: false });
+  if (needsFullView(ids, viewNodes, graphNodes)) setViewMode('symbols', { seed: false });
 }
 
 /** A one-line notice over the canvas, e.g. that a view was capped. */
@@ -505,12 +527,18 @@ function clearGraphNotice(): void {
   document.querySelector('#cy .graph-notice')?.remove();
 }
 
+function showReactCapNotice(shown: number): void {
+  showGraphNotice(
+    `Showing ${shown} of ${viewNodes.size} React symbols, top of the hierarchy first. Double-click a node to expand it, or search for one.`,
+  );
+}
+
 /** Fill the canvas with the component hierarchy, walked down from root components. */
-function seedReactHierarchy(): void {
+function seedReactHierarchy(view: GraphView): void {
   if (!cy) return;
   const selection = buildReactSeedSelection({
-    nodes: graphNodes,
-    edges: graphEdges,
+    nodes: view.nodes,
+    edges: view.edges,
     maxNodes: REACT_SEED_MAX_NODES,
   });
 
@@ -527,11 +555,7 @@ function seedReactHierarchy(): void {
   for (const edge of selection.edges) {
     addEdgeToGraph(edge);
   }
-  if (selection.truncated) {
-    showGraphNotice(
-      `Showing ${selection.nodeIds.length} of ${viewNodes.size} React symbols, top of the hierarchy first. Double-click a node to expand it, or search for one.`,
-    );
-  }
+  if (selection.truncated) showReactCapNotice(selection.nodeIds.length);
   refreshAnalysisGraphState();
   runLayout();
 }
@@ -776,12 +800,9 @@ async function focusSymbolsInGraph(symbolIds: string[], options: FocusSymbolOpti
     keepViewMode = false,
   } = options;
 
-  let uniqueIds = [...new Set(symbolIds)];
-  if (keepViewMode) {
-    uniqueIds = uniqueIds.filter((id) => viewNodes.has(id));
-  } else {
-    ensureViewShows(uniqueIds);
-  }
+  if (!keepViewMode) ensureViewShows(symbolIds);
+  // Ids the view leaves out are skipped (addNodeToGraph won't add them).
+  const uniqueIds = [...new Set(symbolIds)].filter((id) => viewNodes.has(id));
   let addedNodes = false;
   for (const symbolId of uniqueIds) {
     const beforeNodeCount = cy.nodes().length;
@@ -835,7 +856,9 @@ function addNodeToGraph(id: string): void {
   if (cy.getElementById(id).length > 0) return;
   removeOnboardingHint();
 
-  const nodeData = graphNodes.get(id);
+  // The one place the canvas gains nodes, so it enforces the view mode:
+  // React mode never shows a plain symbol, whichever path asked for it.
+  const nodeData = viewNodes.get(id);
   if (!nodeData) return;
 
   const kind = (nodeData.kind || 'function').toLowerCase();
@@ -1416,7 +1439,7 @@ async function showDetail(node: CyCollection, detailEl: HTMLElement): Promise<vo
   };
   const isPinned = pinnedNames.has(data.qualifiedName);
   // React role (component/hook/context) is more telling than the syntactic kind.
-  const kind = data.role || data.kind || 'unknown';
+  const kind = getGraphNodeKindLabel(data);
   const kindColor = ROLE_STYLES[kind]?.border ?? KIND_COLORS[kind]?.border ?? '#565f89';
 
   let html = `
@@ -1440,7 +1463,7 @@ async function showDetail(node: CyCollection, detailEl: HTMLElement): Promise<vo
   if (data.uses.length > 0) {
     // Hooks defined in the project are clickable; external ones (useState, …) are plain chips.
     const hookColor = ROLE_STYLES.hook?.border ?? '#565f89';
-    const chips = resolveHookChips(data.qualifiedName, data.uses, graphEdges).map((chip) => chip.target
+    const chips = resolveHookChips(data.qualifiedName, data.uses, graphEdges, graphNodes).map((chip) => chip.target
       ? `<a class="detail-link detail-hook-chip project-hook" style="color:${hookColor};border-color:${hookColor}66" data-target="${escapeHtml(chip.target)}">${escapeHtml(chip.name)}</a>`
       : `<span class="detail-hook-chip">${escapeHtml(chip.name)}</span>`,
     ).join('');
