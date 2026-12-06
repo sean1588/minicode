@@ -4,6 +4,7 @@ import { describe, it } from 'node:test';
 import {
   buildReactSeedSelection,
   computeHierarchyLayout,
+  defaultMaxPerRow,
   filterReactEdges,
   findReactRootComponents,
   hasReactStructure,
@@ -160,5 +161,39 @@ describe('computeHierarchyLayout', () => {
     ]);
     assert.equal(positions.size, 2);
     assert.ok(positions.get('A')!.y < positions.get('B')!.y);
+  });
+
+  it('wraps a wide layer onto rows and keeps the next layer below all of them', () => {
+    const kids = Array.from({ length: 10 }, (_, i) => `Kid${i}`);
+    const edges: Edge[] = [
+      ...kids.map((kid) => ({ source: 'App', target: kid, kind: 'renders' })),
+      { source: 'Kid9', target: 'Leaf', kind: 'renders' },
+    ];
+    const positions = computeHierarchyLayout(['App', ...kids, 'Leaf'], edges, { x: 100, y: 100 }, 4);
+
+    const rows = new Map<number, string[]>();
+    for (const kid of kids) {
+      const { y } = positions.get(kid)!;
+      rows.set(y, [...(rows.get(y) ?? []), kid]);
+    }
+    assert.deepEqual([...rows.values()].map((row) => row.length), [4, 3, 3]);
+    const firstColumnX = new Set(['Kid0', 'Kid1', 'Kid2'].map((kid) => positions.get(kid)!.x));
+    assert.equal(firstColumnX.size, 1, 'siblings fill a column before moving right');
+    const kidYs = kids.map((kid) => positions.get(kid)!.y);
+    assert.ok(Math.min(...kidYs) > positions.get('App')!.y);
+    assert.ok(positions.get('Leaf')!.y > Math.max(...kidYs), 'next layer clears the wrapped rows');
+    const xs = kids.map((kid) => positions.get(kid)!.x);
+    assert.ok(Math.max(...xs) - Math.min(...xs) <= 300, 'no row wider than maxPerRow');
+  });
+
+  it('only wraps by default once a graph is large', () => {
+    assert.equal(defaultMaxPerRow(10), 8);
+    assert.equal(defaultMaxPerRow(150), 18);
+    const kids = Array.from({ length: 8 }, (_, i) => `Kid${i}`);
+    const positions = computeHierarchyLayout(
+      ['App', ...kids],
+      kids.map((kid) => ({ source: 'App', target: kid, kind: 'renders' })),
+    );
+    assert.equal(new Set(kids.map((kid) => positions.get(kid)!.y)).size, 1);
   });
 });

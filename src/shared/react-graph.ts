@@ -179,6 +179,18 @@ export function buildReactSeedSelection<T extends GraphSelectionEdgeLike>({
   };
 }
 
+/** Rows of one wrapped layer sit this fraction of a layer apart. */
+const WRAPPED_ROW_GAP = 0.6;
+
+/**
+ * Widest a layer gets before wrapping: about the square root of twice the
+ * node count, so a large graph comes out roughly twice as wide as it is
+ * tall, like the canvas. Small graphs never wrap below 8 per row.
+ */
+export function defaultMaxPerRow(nodeCount: number): number {
+  return Math.max(8, Math.ceil(Math.sqrt(nodeCount * 2)));
+}
+
 export interface HierarchyPosition {
   x: number;
   y: number;
@@ -191,11 +203,18 @@ export interface HierarchyPosition {
  * hooks/contexts settle below everything that uses them). Edges that close a
  * cycle are ignored for layering. Within a layer, nodes are ordered by the
  * mean position of their parents (barycenter heuristic) to reduce crossings.
+ *
+ * A layer wider than `maxPerRow` wraps onto several tightly spaced rows, so a
+ * component that renders dozens of children doesn't stretch the graph into a
+ * strip too wide to read once it is zoomed to fit. Wrapped layers fill
+ * column by column, so siblings stay in a narrow band under their parent
+ * instead of spreading across every row.
  */
 export function computeHierarchyLayout<T extends GraphSelectionEdgeLike>(
   nodeIds: readonly string[],
   edges: readonly T[],
   spacing: { x: number; y: number } = { x: 150, y: 110 },
+  maxPerRow: number = defaultMaxPerRow(nodeIds.length),
 ): Map<string, HierarchyPosition> {
   const ids = new Set(nodeIds);
   const children = new Map<string, string[]>();
@@ -253,20 +272,25 @@ export function computeHierarchyLayout<T extends GraphSelectionEdgeLike>(
     (layers[layer] ??= []).push(id);
   }
 
-  // Order each layer by parents' mean x, then assign centered coordinates.
+  // Order each layer by parents' mean x, then assign centered coordinates,
+  // wrapping wide layers onto extra rows.
+  const perRow = Math.max(1, Math.floor(maxPerRow));
+  const wrappedRowGap = spacing.y * WRAPPED_ROW_GAP;
   const positions = new Map<string, HierarchyPosition>();
-  const order = new Map<string, number>();
+  let layerY = 0;
   layers.forEach((layer, depth) => {
     const sorted = depth === 0
       ? layer
       : [...layer].sort((a, b) => barycenter(a) - barycenter(b));
+    const rowCount = Math.ceil(sorted.length / perRow);
+    const columnCount = Math.ceil(sorted.length / rowCount);
     sorted.forEach((id, i) => {
-      order.set(id, i);
       positions.set(id, {
-        x: (i - (sorted.length - 1) / 2) * spacing.x,
-        y: depth * spacing.y,
+        x: (Math.floor(i / rowCount) - (columnCount - 1) / 2) * spacing.x,
+        y: layerY + (i % rowCount) * wrappedRowGap,
       });
     });
+    layerY += (rowCount - 1) * wrappedRowGap + spacing.y;
   });
   return positions;
 
