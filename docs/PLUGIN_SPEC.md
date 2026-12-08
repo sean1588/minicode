@@ -114,7 +114,7 @@ interface IndexedSymbol {
   /**
    * Optional: framework role, e.g. "component", "hook", "context", "route" or "store" for
    * React. Shown in place of `kind` in agent output (code map, search
-   * results) and used by the web UI's React view.
+   * results) and used by the web UI's React role filters.
    */
   role?: string;
 

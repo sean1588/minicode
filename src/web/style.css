@@ -179,8 +179,8 @@ h1 .logo-glyph svg {
   background: var(--bg-hover);
 }
 
-/* Graph toggle and React view mode active state */
-#graph-react-mode.active,
+/* Graph toggle and React filters open state */
+#graph-react-filters-toggle.active,
 #graph-toggle.active {
   background: var(--accent-soft);
   border-color: var(--accent-line);
@@ -682,10 +682,22 @@ h1 .logo-glyph svg {
   width: 240px;
 }
 
-/* React view role filters: a chip per role, filled while shown */
+/* React role filters: a chip per role, filled while the graph is filtered to it */
 #graph-react-filters {
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   gap: 4px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-surface);
+  flex-shrink: 0;
+}
+.graph-filters-label {
+  margin-right: 4px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-dim);
 }
 .graph-filter-chip {
   display: inline-flex;

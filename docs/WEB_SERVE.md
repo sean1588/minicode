@@ -153,7 +153,7 @@ When the agent calls symbol-aware tools (`read_symbol`, `get_dependencies`, `fin
 - **Fit** — zoom to fit all nodes
 - **Re-layout** — re-run the force-directed layout
 - **Clear** — remove all nodes from the graph
-- **React** — shown when the project has React symbols. Switches to a view of just components, hooks and contexts, connected by `renders`/`uses`/`provides`/`consumes` edges and laid out top-down from the root components (capped at 150 nodes, with a notice; double-click to expand further). Chips next to the button (**Routes**, **Components**, **Hooks**, **Contexts**, **Stores**, with counts, for the roles the project has) filter the view by role; at least one stays on. Turning a role off removes its symbols from the canvas, turning it back on restores those linked to what's shown, and a capped overview is redrawn instead, so hiding hooks makes room for more components. Search only offers what this view shows; following a hook link while hooks are hidden turns them back on. Following a link to a plain symbol (a dependency, an analysis finding) switches back to the full graph.
+- **React** — shown when the project has React symbols. Opens filter chips next to the button: **Routes**, **Components**, **Hooks**, **Contexts**, **Stores**, with counts, for the roles the project has. All chips start off, so nothing is filtered. Turning chips on filters the graph to symbols with those roles: other symbols leave the canvas (a notice says how many are hidden), search and expansion only offer those roles, and only edges between them are drawn. Turning a chip off, or closing the filters, puts back what the filter hid. Following a link to a symbol the filter hides (a dependency, an analysis finding) turns the filter off.
 
 ### Layout Toggle
 

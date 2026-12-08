@@ -26,19 +26,15 @@ import {
   buildGraphEdgeIndex,
 } from '../shared/graph-selection.ts';
 import {
-  REACT_ROLES,
   REACT_ROLE_FILTERS,
-  buildReactSeedSelection,
-  computeHierarchyLayout,
   countReactRoles,
-  findNeighborsWithRoles,
+  filterNodesByRole,
   hasReactStructure,
-  needsFullView,
+  hiddenByFilter,
+  joinWords,
   resolveHookChips,
-  rolesHiddenByFilter,
-  selectReactEdges,
-  selectReactNodes,
-  toggleReactRole,
+  roleFilterLabels,
+  selectEdgesWithin,
 } from '../shared/react-graph.ts';
 import {
   compareGraphNodeIds,
@@ -138,30 +134,24 @@ interface RefreshGraphDataOptions {
   showFeedback?: boolean;
 }
 
-/**
- * `symbols`: the full dependency graph. `react`: only components, hooks and
- * contexts, connected by renders/uses/provides/consumes edges and laid
- * out top-down as a hierarchy.
- */
-type GraphViewMode = 'symbols' | 'react';
-
 let cy: CyInstance | null = null;
 const graphNodes = new Map<string, GraphNode>();
 let graphEdges: GraphEdge[] = [];
-let viewMode: GraphViewMode = 'symbols';
-// What the current view mode shows, derived from the snapshot by
+// What the graph shows under the React role filter (everything while it's
+// off), derived from the snapshot by
 // rebuildViewData(): its nodes, an adjacency index of its edges (node id →
 // edges touching that node, for O(1) neighbor lookup), its files, and its
 // search candidates in rank order.
 let viewNodes = new Map<string, GraphNode>();
-let viewEdges: GraphEdge[] = [];
 let edgeIndex = new Map<string, GraphEdge[]>();
 let fileToSymbolIds = new Map<string, string[]>();
 let viewSymbolIds: string[] = [];
-// Cap on nodes shown when React mode seeds the whole component hierarchy.
-const REACT_SEED_MAX_NODES = 150;
-// React roles the React view shows; the toolbar's filter chips toggle them.
-const reactRoles = new Set<string>(REACT_ROLES);
+// React roles the graph is filtered to; empty means no filter. The React
+// button opens the chips that toggle them.
+const roleFilter = new Set<string>();
+let reactFiltersOpen = false;
+// Canvas nodes the role filter took off, put back when it lets them through.
+const filteredOutIds = new Set<string>();
 const pinnedNames = new Set<string>();
 let initialized = false;
 let analysisReport: StructuralAnalysisReport | null = null;
@@ -185,50 +175,6 @@ const LAYOUT_OPTIONS: Record<string, unknown> = {
   numIter: 300,
   fit: true,
   padding: 50,
-};
-
-interface GraphView {
-  nodes: Map<string, GraphNode>;
-  edges: GraphEdge[];
-}
-
-/** Everything that differs between view modes. */
-interface GraphViewModeSpec {
-  /** Toolbar button that switches to this mode, if it has one. */
-  buttonId?: string;
-  /** Whether the snapshot has anything for this mode to show. */
-  isAvailable(nodes: ReadonlyMap<string, GraphNode>): boolean;
-  /** The snapshot's nodes and edges this mode can show. */
-  select(): GraphView;
-  /** Fill an empty canvas from what `select` returned. */
-  seed(view: GraphView): void;
-  layoutOptions(cyInst: CyInstance): Record<string, unknown>;
-  searchPlaceholder: string;
-}
-
-const VIEW_MODES: Record<GraphViewMode, GraphViewModeSpec> = {
-  symbols: {
-    isAvailable: () => true,
-    select: () => ({ nodes: graphNodes, edges: graphEdges }),
-    seed: () => seedPinnedSymbolsOrOnboarding(
-      graphNodes.size === 0
-        ? 'No JavaScript or TypeScript symbols are indexed yet. Create a file, then refresh the graph.'
-        : undefined,
-    ),
-    layoutOptions: () => LAYOUT_OPTIONS,
-    searchPlaceholder: 'Search symbols or files...',
-  },
-  react: {
-    buttonId: 'graph-react-mode',
-    isAvailable: (nodes) => hasReactStructure(nodes.values()),
-    select: () => {
-      const nodes = selectReactNodes(graphNodes, reactRoles);
-      return { nodes, edges: selectReactEdges(graphEdges, nodes) };
-    },
-    seed: (view) => seedReactHierarchy(view),
-    layoutOptions: (cyInst) => buildReactLayoutOptions(cyInst),
-    searchPlaceholder: 'Search routes, components, hooks, contexts, stores or files...',
-  },
 };
 
 // -- Public API --
@@ -277,7 +223,9 @@ export async function refreshGraphData(options: RefreshGraphDataOptions = {}): P
     showFeedback = false,
   } = options;
   const refreshBtn = document.getElementById('graph-refresh') as HTMLButtonElement | null;
-  const visibleIds = preserveVisible ? cy.nodes().map((node: CyElement) => node.id()) : [];
+  const visibleIds = preserveVisible
+    ? [...cy.nodes().map((node: CyElement) => node.id()), ...filteredOutIds]
+    : [];
 
   if (showFeedback && refreshBtn) {
     refreshBtn.disabled = true;
@@ -325,8 +273,8 @@ export function highlightAgentActivity(symbolName: string): void {
     pulseDuration: 2000,
     animate: false,
     openDetail: true,
-    // The agent reading a plain function shouldn't pull the user out of React mode.
-    keepViewMode: true,
+    // The agent reading a plain function shouldn't turn the user's filter off.
+    keepFilter: true,
   });
 }
 
@@ -395,7 +343,7 @@ function applyGraphSnapshot(graphData: GraphResponse, focusData: FocusResponse):
     target: e.target || e.to || '',
     kind: (e.kind || e.type || 'references').toLowerCase(),
   })).filter((edge) => edge.source && edge.target);
-  syncViewModeAvailability();
+  syncReactAvailability();
   rebuildViewData();
 
   pinnedNames.clear();
@@ -430,22 +378,21 @@ function resetAnalysisForGraphRefresh(): void {
 function renderGraphAfterDataRefresh(previousVisibleIds: string[], preserveVisible: boolean): void {
   if (!cy) return;
 
-  const hadCapNotice = document.querySelector('#cy .graph-notice') !== null;
   clearCanvas();
 
-  const visibleIds = preserveVisible
-    ? [...new Set(previousVisibleIds)].filter((id) => viewNodes.has(id))
-    : [];
-
-  for (const id of visibleIds) {
-    addNodeToGraph(id);
+  const previousIds = preserveVisible ? [...new Set(previousVisibleIds)] : [];
+  for (const id of previousIds) {
+    if (viewNodes.has(id)) {
+      addNodeToGraph(id);
+    } else if (graphNodes.has(id)) {
+      // Still there, just filtered out: keep it for when the filter lets it through.
+      filteredOutIds.add(id);
+    }
   }
   connectExistingNodes();
+  syncFilterNotice();
 
-  const shown = cy.nodes().length;
-  if (shown > 0) {
-    // The view is still capped: keep saying so.
-    if (hadCapNotice && shown < viewNodes.size) showReactCapNotice(shown);
+  if (cy.nodes().length > 0) {
     refreshAnalysisGraphState();
     runLayout();
     return;
@@ -454,148 +401,153 @@ function renderGraphAfterDataRefresh(previousVisibleIds: string[], preserveVisib
   seedViewOrOnboarding();
 }
 
-/** Seed an empty canvas for the current view mode. */
+/** Seed an empty canvas: pinned symbols, or the onboarding hint. */
 function seedViewOrOnboarding(): void {
-  VIEW_MODES[viewMode].seed({ nodes: viewNodes, edges: viewEdges });
+  seedPinnedSymbolsOrOnboarding(
+    graphNodes.size === 0
+      ? 'No JavaScript or TypeScript symbols are indexed yet. Create a file, then refresh the graph.'
+      : undefined,
+  );
 }
 
 /** Remove everything from the canvas, with the detail panel and notices. */
 function clearCanvas(): void {
   if (!cy) return;
   cy.elements().remove();
+  filteredOutIds.clear();
   document.getElementById('symbol-detail')?.classList.add('hidden');
   syncDetailPanelLayout();
-  clearGraphNotice();
+  syncFilterNotice();
 }
 
-/** Offer only the modes the snapshot has something for; leave one that has nothing. */
-function syncViewModeAvailability(): void {
-  for (const spec of Object.values(VIEW_MODES)) {
-    if (spec.buttonId) {
-      document.getElementById(spec.buttonId)?.classList.toggle('hidden', !spec.isAvailable(graphNodes));
-    }
-  }
-  if (!VIEW_MODES[viewMode].isAvailable(graphNodes)) {
-    viewMode = 'symbols';
-    syncReactModeButton();
+/**
+ * Offer the React button only when the project has React symbols, and drop
+ * a filter the snapshot no longer has anything for.
+ */
+function syncReactAvailability(): void {
+  const available = hasReactStructure(graphNodes.values());
+  document.getElementById('graph-react-filters-toggle')?.classList.toggle('hidden', !available);
+  if (!available) {
+    reactFiltersOpen = false;
+    roleFilter.clear();
   }
   syncReactFilters();
 }
 
-function syncReactModeButton(): void {
-  const button = document.getElementById('graph-react-mode');
-  if (!button) return;
-  const active = viewMode === 'react';
-  button.classList.toggle('active', active);
-  button.setAttribute('aria-pressed', String(active));
-  const searchInput = document.getElementById('graph-search') as HTMLInputElement | null;
-  if (searchInput) searchInput.placeholder = VIEW_MODES[viewMode].searchPlaceholder;
-  syncReactFilters();
-}
-
-/** Show the role filter chips in React mode, one per role the project has. */
+/** The React button's state, the role chips under it, and the search placeholder. */
 function syncReactFilters(): void {
+  const button = document.getElementById('graph-react-filters-toggle');
+  if (button) {
+    button.classList.toggle('active', reactFiltersOpen);
+    button.setAttribute('aria-expanded', String(reactFiltersOpen));
+  }
+  const searchInput = document.getElementById('graph-search') as HTMLInputElement | null;
+  if (searchInput) {
+    searchInput.placeholder = roleFilter.size > 0
+      ? `Search ${joinWords([...roleFilterLabels(roleFilter), 'files'], 'or')}...`
+      : 'Search symbols or files...';
+  }
+
   const container = document.getElementById('graph-react-filters');
   if (!container) return;
-  const show = viewMode === 'react';
-  container.classList.toggle('hidden', !show);
-  if (!show) return;
+  container.classList.toggle('hidden', !reactFiltersOpen);
+  if (!reactFiltersOpen) return;
   const counts = countReactRoles(graphNodes.values());
-  container.innerHTML = REACT_ROLE_FILTERS
+  container.innerHTML = '<span class="graph-filters-label">Show only</span>' + REACT_ROLE_FILTERS
     .filter(({ role }) => counts.has(role))
     .map(({ role, label }) => {
-      const on = reactRoles.has(role);
+      const on = roleFilter.has(role);
       const color = ROLE_STYLES[role]?.border ?? '#565f89';
-      return `<button type="button" class="graph-filter-chip${on ? ' active' : ''}" data-role="${role}" aria-pressed="${on}" style="--chip-color:${color}" title="${on ? 'Hide' : 'Show'} ${label.toLowerCase()}">${label}<span class="graph-filter-count">${counts.get(role)}</span></button>`;
+      const title = on ? `Stop filtering to ${label.toLowerCase()}` : `Show only ${label.toLowerCase()}`;
+      return `<button type="button" class="graph-filter-chip${on ? ' active' : ''}" data-role="${role}" aria-pressed="${on}" style="--chip-color:${color}" title="${title}">${label}<span class="graph-filter-count">${counts.get(role)}</span></button>`;
     })
     .join('');
 }
 
-/** Turn a React role on or off and update the canvas to match. */
-function toggleReactRoleFilter(role: string): void {
-  if (!cy || viewMode !== 'react') return;
-  const enabling = !reactRoles.has(role);
-  const available = new Set(countReactRoles(graphNodes.values()).keys());
-  if (!toggleReactRole(reactRoles, role, available)) return;
-  syncReactFilters();
-
-  // A capped overview is redrawn, so hiding hooks makes room for more
-  // components. Anything else the user built up is filtered in place.
-  const cappedOverview = document.querySelector('#cy .graph-notice') !== null;
-  const visibleIds = cy.nodes().map((n: CyElement) => n.id());
-  rebuildViewData();
-  if (cappedOverview) {
-    clearCanvas();
-    seedViewOrOnboarding();
+/** Open or close the React filters; closing turns the filter off. */
+function toggleReactFilters(): void {
+  reactFiltersOpen = !reactFiltersOpen;
+  if (!reactFiltersOpen && roleFilter.size > 0) {
+    roleFilter.clear();
+    applyRoleFilter();
     return;
   }
+  syncReactFilters();
+}
+
+/** Add a role to the filter or take it off, and update the canvas to match. */
+function toggleRoleFilter(role: string): void {
+  if (roleFilter.has(role)) roleFilter.delete(role);
+  else roleFilter.add(role);
+  applyRoleFilter();
+}
+
+/**
+ * Bring the canvas in line with the role filter, in place: nodes it now
+ * leaves out come off (and are remembered), and nodes it took off earlier
+ * that it now lets through go back on, so turning the filter off restores
+ * what was there.
+ */
+function applyRoleFilter(): void {
+  syncReactFilters();
+  rebuildViewData();
+  if (!cy) return;
 
   const detailEl = document.getElementById('symbol-detail');
-  for (const id of visibleIds) {
+  for (const id of cy.nodes().map((n: CyElement) => n.id())) {
     if (viewNodes.has(id)) continue;
     cy.getElementById(id).remove();
+    filteredOutIds.add(id);
     if (detailEl?.dataset.symbol === id) {
       detailEl.classList.add('hidden');
       syncDetailPanelLayout();
     }
   }
-  if (enabling) {
-    const kept = visibleIds.filter((id: string) => viewNodes.has(id));
-    for (const id of findNeighborsWithRoles(kept, viewEdges, viewNodes, new Set([role]))) {
-      addNodeToGraph(id);
-    }
-    connectExistingNodes();
+  for (const id of [...filteredOutIds]) {
+    if (!viewNodes.has(id)) continue;
+    filteredOutIds.delete(id);
+    addNodeToGraph(id);
   }
-  if (cy.nodes().length === 0) {
-    seedViewOrOnboarding();
-    return;
-  }
+  connectExistingNodes();
+  syncFilterNotice();
   refreshAnalysisGraphState();
   runLayout();
 }
 
-/** Derive the current view mode's nodes, edge index, files, and search order. */
+/** Say what the filter shows while it's on, and how much of the canvas it hides. */
+function syncFilterNotice(): void {
+  if (roleFilter.size === 0) {
+    clearGraphNotice();
+    return;
+  }
+  const hidden = filteredOutIds.size;
+  showGraphNotice(
+    `Showing only ${joinWords(roleFilterLabels(roleFilter), 'and')}` +
+      (hidden > 0 ? ` · ${hidden} other symbol${hidden === 1 ? '' : 's'} hidden` : ''),
+  );
+}
+
+/** Derive what the role filter lets through: nodes, edge index, files, and search order. */
 function rebuildViewData(): void {
-  const { nodes, edges } = VIEW_MODES[viewMode].select();
-  viewNodes = nodes;
-  viewEdges = edges;
-  edgeIndex = buildGraphEdgeIndex(edges);
-  fileToSymbolIds = buildGraphFileIndex(nodes);
-  viewSymbolIds = [...nodes.keys()].sort().sort((a, b) => compareGraphNodeIds(a, b, graphNodes));
+  viewNodes = filterNodesByRole(graphNodes, roleFilter);
+  const viewEdges = roleFilter.size > 0 ? selectEdgesWithin(graphEdges, viewNodes) : graphEdges;
+  edgeIndex = buildGraphEdgeIndex(viewEdges);
+  fileToSymbolIds = buildGraphFileIndex(viewNodes);
+  viewSymbolIds = [...viewNodes.keys()].sort().sort((a, b) => compareGraphNodeIds(a, b, graphNodes));
 }
 
 /**
- * Switch modes and start from an empty canvas, seeded for the new mode
- * unless the caller is about to show something itself.
- */
-function setViewMode(mode: GraphViewMode, { seed = true }: { seed?: boolean } = {}): void {
-  if (!cy || mode === viewMode) return;
-  viewMode = mode;
-  syncReactModeButton();
-  rebuildViewData();
-  clearCanvas();
-  if (seed) seedViewOrOnboarding();
-}
-
-/**
- * Make sure the view can show `ids` before navigating to them: following a
- * link from React mode to a plain function (a dependency, an analysis
- * finding) switches to the full symbol view instead of doing nothing.
+ * Make sure the graph can show `ids` before navigating to them: following a
+ * link to a symbol the role filter hides (a plain function, an analysis
+ * finding) turns the filter off instead of doing nothing.
  */
 function ensureViewShows(ids: readonly string[]): void {
-  // A hook the filter hides turns hooks back on rather than leaving React mode.
-  if (viewMode === 'react') {
-    const hidden = rolesHiddenByFilter(ids, graphNodes, reactRoles);
-    if (hidden.length > 0) {
-      for (const role of hidden) reactRoles.add(role);
-      syncReactFilters();
-      rebuildViewData();
-    }
-  }
-  if (needsFullView(ids, viewNodes, graphNodes)) setViewMode('symbols', { seed: false });
+  if (roleFilter.size === 0 || !hiddenByFilter(ids, viewNodes, graphNodes)) return;
+  roleFilter.clear();
+  applyRoleFilter();
 }
 
-/** A one-line notice over the canvas, e.g. that a view was capped. */
+/** A one-line notice over the canvas, e.g. what a filter hides. */
 function showGraphNotice(text: string): void {
   const cyEl = document.getElementById('cy');
   if (!cyEl) return;
@@ -608,39 +560,6 @@ function showGraphNotice(text: string): void {
 
 function clearGraphNotice(): void {
   document.querySelector('#cy .graph-notice')?.remove();
-}
-
-function showReactCapNotice(shown: number): void {
-  showGraphNotice(
-    `Showing ${shown} of ${viewNodes.size} React symbols, top of the hierarchy first. Double-click a node to expand it, or search for one.`,
-  );
-}
-
-/** Fill the canvas with the component hierarchy, walked down from root components. */
-function seedReactHierarchy(view: GraphView): void {
-  if (!cy) return;
-  const selection = buildReactSeedSelection({
-    nodes: view.nodes,
-    edges: view.edges,
-    maxNodes: REACT_SEED_MAX_NODES,
-  });
-
-  if (selection.nodeIds.length === 0) {
-    const cyEl = document.getElementById('cy');
-    if (cyEl) showOnboardingHint(cyEl, 'No React components, hooks, or contexts are indexed yet.');
-    refreshAnalysisGraphState();
-    return;
-  }
-
-  for (const id of selection.nodeIds) {
-    addNodeToGraph(id);
-  }
-  for (const edge of selection.edges) {
-    addEdgeToGraph(edge);
-  }
-  if (selection.truncated) showReactCapNotice(selection.nodeIds.length);
-  refreshAnalysisGraphState();
-  runLayout();
 }
 
 function seedPinnedSymbolsOrOnboarding(subtitle?: string): void {
@@ -850,10 +769,10 @@ interface FocusSymbolOptions {
   flashDuration?: number;
   openDetail?: boolean;
   /**
-   * Stay in the current view mode, skipping symbols it doesn't show, rather
-   * than switching to the symbol view (for focus the user didn't ask for).
+   * Keep the role filter, skipping symbols it hides, rather than turning it
+   * off (for focus the user didn't ask for).
    */
-  keepViewMode?: boolean;
+  keepFilter?: boolean;
 }
 
 async function focusSymbolInGraph(symbolId: string, options: FocusSymbolOptions = {}): Promise<void> {
@@ -880,11 +799,11 @@ async function focusSymbolsInGraph(symbolIds: string[], options: FocusSymbolOpti
     zoom = 1.2,
     flashDuration = 1200,
     openDetail = false,
-    keepViewMode = false,
+    keepFilter = false,
   } = options;
 
-  if (!keepViewMode) ensureViewShows(symbolIds);
-  // Ids the view leaves out are skipped (addNodeToGraph won't add them).
+  if (!keepFilter) ensureViewShows(symbolIds);
+  // Ids the filter hides are skipped (addNodeToGraph won't add them).
   const uniqueIds = [...new Set(symbolIds)].filter((id) => viewNodes.has(id));
   let addedNodes = false;
   for (const symbolId of uniqueIds) {
@@ -939,8 +858,8 @@ function addNodeToGraph(id: string): void {
   if (cy.getElementById(id).length > 0) return;
   removeOnboardingHint();
 
-  // The one place the canvas gains nodes, so it enforces the view mode:
-  // React mode never shows a plain symbol, whichever path asked for it.
+  // The one place the canvas gains nodes, so it enforces the role filter,
+  // whichever path asked for the node.
   const nodeData = viewNodes.get(id);
   if (!nodeData) return;
 
@@ -994,34 +913,7 @@ function addEdgeToGraph(edge: GraphEdge): void {
 
 function runLayout(): void {
   if (!cy || cy.nodes().length === 0) return;
-  cy.layout(VIEW_MODES[viewMode].layoutOptions(cy)).run();
-}
-
-/**
- * Top-down hierarchy (see computeHierarchyLayout): components sit above what
- * they render, hooks and contexts below their users, and no edge points
- * sideways or up except ones that close a cycle.
- */
-function buildReactLayoutOptions(cyInst: CyInstance): Record<string, unknown> {
-  const visibleIds = cyInst.nodes().map((n: CyElement) => n.id());
-  const visible = new Set(visibleIds);
-  const visibleEdges = new Map<string, GraphEdge>();
-  for (const id of visibleIds) {
-    for (const edge of edgeIndex.get(id) || []) {
-      if (visible.has(edge.source) && visible.has(edge.target)) {
-        visibleEdges.set(buildGraphEdgeId(edge), edge);
-      }
-    }
-  }
-  const positions = computeHierarchyLayout(visibleIds, [...visibleEdges.values()]);
-  return {
-    name: 'preset',
-    positions: (node: CyElement) => positions.get(node.id()) ?? { x: 0, y: 0 },
-    animate: true,
-    animationDuration: 300,
-    fit: true,
-    padding: 50,
-  };
+  cy.layout(LAYOUT_OPTIONS).run();
 }
 
 function findNode(name: string): CyCollection | null {
@@ -1836,7 +1728,7 @@ async function togglePin(name: string, node: CyCollection, btnEl: HTMLButtonElem
 
 function setupToolbar(): void {
   const searchInput = document.getElementById('graph-search') as HTMLInputElement;
-  const reactModeBtn = document.getElementById('graph-react-mode') as HTMLButtonElement;
+  const reactFiltersBtn = document.getElementById('graph-react-filters-toggle') as HTMLButtonElement;
   const analyzeBtn = document.getElementById('graph-analyze') as HTMLButtonElement;
   const refreshBtn = document.getElementById('graph-refresh') as HTMLButtonElement;
   const fitBtn = document.getElementById('graph-fit') as HTMLButtonElement;
@@ -1897,7 +1789,7 @@ function setupToolbar(): void {
 
   function updateDropdownResults(): void {
     // Candidates come from the latest snapshot, so new files appear after a
-    // refresh, and only include what the current view mode can show.
+    // refresh, and only include what the role filter lets through.
     const results = buildGraphSearchResults({
       query: searchInput.value,
       symbolIds: viewSymbolIds,
@@ -1930,13 +1822,11 @@ function setupToolbar(): void {
     }
   });
 
-  reactModeBtn.addEventListener('click', () => {
-    setViewMode(viewMode === 'react' ? 'symbols' : 'react');
-  });
+  reactFiltersBtn.addEventListener('click', toggleReactFilters);
 
   document.getElementById('graph-react-filters')?.addEventListener('click', (e: Event) => {
     const chip = (e.target as HTMLElement).closest<HTMLElement>('.graph-filter-chip');
-    if (chip?.dataset.role) toggleReactRoleFilter(chip.dataset.role);
+    if (chip?.dataset.role) toggleRoleFilter(chip.dataset.role);
   });
 
   fitBtn.addEventListener('click', () => {
