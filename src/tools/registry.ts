@@ -16,6 +16,8 @@ import { createGetDependenciesTool } from "./get-dependencies.js";
 import { createReadSymbolTool } from "./read-symbol.js";
 import { createFindPathTool } from "./find-path.js";
 import { createSearchCodeMapTool } from "./search-code-map.js";
+import { hasReactStructure } from "../shared/react-graph.js";
+import { createGetComponentTreeTool } from "./get-component-tree.js";
 import { buildPostEditDiagnostic } from "./post-edit-diagnostics.js";
 
 export { ToolRegistry };
@@ -37,8 +39,9 @@ async function reindexBestEffort(
  * when a ProjectIndex is available.
  *
  * Set `MINICODE_TOOL_PROFILE=file-search-only` (or pass it via the env to a
- * benchmark run) to omit the five graph-aware tools (`read_symbol`,
- * `find_references`, `get_dependencies`, `find_path`, `search_code_map`).
+ * benchmark run) to omit the graph-aware tools (`read_symbol`,
+ * `find_references`, `get_dependencies`, `find_path`, `search_code_map`,
+ * and `get_component_tree` in React projects).
  * The code map remains in the system prompt — only the interactive tools
  * are gated. This is the right shape for an `all-tools` vs.
  * `file-search-only` ablation per `benchmarks/STRATEGY.md`.
@@ -79,12 +82,26 @@ export function createToolRegistry(
     process.env.MINICODE_TOOL_PROFILE !== "file-search-only";
 
   if (includeGraphTools && projectIndex) {
-    tools.splice(1, 0, createReadSymbolTool(config, projectIndex));
-    tools.splice(2, 0, createFindReferencesTool(projectIndex));
-    tools.splice(3, 0, createGetDependenciesTool(projectIndex));
-    tools.splice(4, 0, createFindPathTool(projectIndex));
-    tools.splice(5, 0, createSearchCodeMapTool(projectIndex));
+    // Right after read_file, so models see the structural tools first.
+    tools.splice(
+      1,
+      0,
+      createReadSymbolTool(config, projectIndex),
+      createFindReferencesTool(projectIndex),
+      createGetDependenciesTool(projectIndex),
+      createFindPathTool(projectIndex),
+      createSearchCodeMapTool(projectIndex),
+      // React-only tool, registered when the startup index holds React
+      // symbols so other projects don't pay for its schema. A project that
+      // gains its first component mid-session gets the tool next session.
+      ...(hasReactStructure(projectIndex.symbols.values()) ? [createGetComponentTreeTool(projectIndex)] : []),
+    );
   }
 
   return new ToolRegistry(tools);
+}
+
+/** Names of a registry's structural (graph-aware) tools; see ToolTraits. */
+export function getStructuralToolNames(registry: ToolRegistry): Set<string> {
+  return new Set(registry.getDefinitions().filter((tool) => tool.traits?.structural).map((tool) => tool.name));
 }

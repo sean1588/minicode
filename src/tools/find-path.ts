@@ -1,6 +1,6 @@
 import type { ToolDefinition } from "@sean.holung/minicode-sdk";
 import { expectNonEmptyString, expectOptionalNumber } from "@sean.holung/minicode-sdk";
-import { getSymbolDisplayName } from "../indexer/symbol-names.js";
+import { getSymbolDisplayName, getSymbolKindLabel } from "../indexer/symbol-names.js";
 import type { ProjectIndex } from "../indexer/types.js";
 import {
   formatAmbiguousSymbolMatches,
@@ -12,6 +12,7 @@ export function createFindPathTool(
 ): ToolDefinition {
   return {
     name: "find_path",
+    traits: { structural: true, stateSensitive: true },
     description:
       "Find the path between two symbols in the dependency graph, or trace a symbol back to its entry point. Use to understand execution flow and how a function gets called.",
     inputSchema: {
@@ -72,7 +73,7 @@ export function createFindPathTool(
 
         const lines = path.map((s, i) => {
           const arrow = i < path.length - 1 ? " ->" : "";
-          return `${i + 1}. [${s.kind}] ${getSymbolDisplayName(s)} (${s.filePath}:${s.startLine})${arrow}`;
+          return `${i + 1}. [${getSymbolKindLabel(s)}] ${getSymbolDisplayName(s)} (${s.filePath}:${s.startLine})${arrow}`;
         });
 
         return [
@@ -91,7 +92,7 @@ export function createFindPathTool(
         const sections = paths.map((p, pi) => {
           const lines = p.map((s, i) => {
             const arrow = i < p.length - 1 ? " ->" : "";
-            return `  ${i + 1}. [${s.kind}] ${getSymbolDisplayName(s)} (${s.filePath}:${s.startLine})${arrow}`;
+            return `  ${i + 1}. [${getSymbolKindLabel(s)}] ${getSymbolDisplayName(s)} (${s.filePath}:${s.startLine})${arrow}`;
           });
           return [`## Path ${pi + 1}`, ...lines].join("\n");
         });

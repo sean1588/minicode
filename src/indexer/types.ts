@@ -6,8 +6,11 @@ export type {
   CodeMapResult,
   DependencyEdge,
   DependencyEdgeKind,
+  DependencyResolutionContext,
+  IndexFileContext,
   IndexedSymbol,
   LanguagePlugin,
   ProjectIndex,
   SymbolKind,
+  SymbolRole,
 } from "@sean.holung/minicode-sdk";

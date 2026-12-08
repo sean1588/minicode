@@ -99,12 +99,12 @@ REST endpoints exposing the project index for external consumption and the graph
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `GET` | `/api/symbols` | All indexed symbols (name, kind, file, lines, signature, exported) |
+| `GET` | `/api/symbols` | All indexed symbols (name, kind, file, lines, signature, exported, and `role` when set) |
 | `GET` | `/api/symbols/:name/dependencies?depth=N` | Dependency cone for a symbol |
 | `GET` | `/api/symbols/:name/references` | Symbols that reference this symbol |
 | `GET` | `/api/symbols/:name/source` | Source code for a symbol (extracted from file) |
 | `GET` | `/api/code-map` | Ranked code map (`?budget=N` for token budget) |
-| `GET` | `/api/graph` | Full dependency graph (nodes + edges) |
+| `GET` | `/api/graph` | Full dependency graph (nodes + edges; nodes carry `role`/`uses` for React symbols) |
 | `GET` | `/api/focus` | Currently pinned symbols |
 | `POST` | `/api/focus` | Pin/unpin a symbol (`{ action: "pin"\|"unpin", symbol: "..." }`) |
 
@@ -125,7 +125,8 @@ The right pane of the web UI shows an interactive dependency graph powered by Cy
 
 Clicking a node opens a resizable detail panel on the right showing:
 
-1. **Symbol name and kind badge** (function, class, interface, type, variable, method)
+1. **Symbol name and kind badge** (function, class, interface, type, variable, method; or the role: route, component, hook, context, store, prefixed `client` under `use client`; `server action` under `use server`)
+   - React components and hooks also list **Hooks used**; hooks defined in the project are links
 2. **File path and line number**
 3. **Action buttons** — Pin to focus, Explain (see Phase 4)
 4. **Source code** — syntax-highlighted source extracted from the file
@@ -145,13 +146,14 @@ Pin symbols to steer the agent's attention:
 
 ### Agent Activity
 
-When the agent calls symbol-aware tools (`read_symbol`, `get_dependencies`, `find_references`), the referenced node pulses with an orange highlight on the graph. If the node isn't on the graph yet, it's added automatically with its neighbors.
+When the agent calls symbol-aware tools (`read_symbol`, `get_dependencies`, `find_references`, `get_component_tree`), the referenced node pulses with an orange highlight on the graph. If the node isn't on the graph yet, it's added automatically with its neighbors.
 
 ### Graph Toolbar
 
 - **Fit** — zoom to fit all nodes
 - **Re-layout** — re-run the force-directed layout
 - **Clear** — remove all nodes from the graph
+- **React** — shown when the project has React symbols. Opens filter chips next to the button: **Routes**, **Components**, **Hooks**, **Contexts**, **Stores**, with counts, for the roles the project has. All chips start off, so nothing is filtered. Turning chips on filters the graph to symbols with those roles: other symbols leave the canvas (a notice says how many are hidden), search and expansion only offer those roles, and only edges between them are drawn. Turning a chip off, or closing the filters, puts back what the filter hid. Following a link to a symbol the filter hides (a dependency, an analysis finding) turns the filter off.
 
 ### Layout Toggle
 

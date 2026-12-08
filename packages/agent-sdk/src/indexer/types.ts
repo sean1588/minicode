@@ -10,6 +10,15 @@ export type SymbolKind =
   | "method";
 
 /**
+ * A framework-level role a language plugin may assign on top of the
+ * syntactic `kind`. Plugins define their own vocabulary; the built-in
+ * TypeScript plugin emits `component`, `hook`, `context`, `route` and `store`
+ * for React code.
+ * Consumers treat unknown roles as display labels.
+ */
+export type SymbolRole = "component" | "hook" | "context" | "route" | "store" | (string & {});
+
+/**
  * A single symbol extracted from source code (function, class, interface, etc.).
  */
 export interface IndexedSymbol {
@@ -27,6 +36,23 @@ export interface IndexedSymbol {
   dependencies: string[];
   /** JSDoc, docstring, or other doc comment when present. */
   docComment?: string;
+  /**
+   * Framework role (see SymbolRole), when the plugin detects one. Shown in
+   * place of `kind` in agent-facing output (e.g. `- Header (component)`).
+   */
+  role?: SymbolRole;
+  /**
+   * Named framework APIs this symbol uses, in first-use order, including ones
+   * with no symbol in the index. For React: the hooks it calls (`useState`,
+   * `useAuth`, ...). Project-defined targets are also linked by `uses` edges.
+   */
+  uses?: string[];
+  /**
+   * A directive that changes where the symbol runs, as written in the source
+   * (React: `use client` for client components, `use server` for server
+   * actions). Shown beside the role (e.g. `- Button (client component)`).
+   */
+  directive?: string;
 }
 
 /**
@@ -37,7 +63,15 @@ export type DependencyEdgeKind =
   | "imports"
   | "extends"
   | "implements"
-  | "references";
+  | "references"
+  /** UI composition: a component renders another (React: `<Child />`, `createElement(Child)`). */
+  | "renders"
+  /** A framework-level use, replacing `calls` for such targets (React: calling a project hook, `useAuth()`). */
+  | "uses"
+  /** A symbol makes a shared value available to its subtree (React: `<AuthContext.Provider>`, `<AuthContext>`). */
+  | "provides"
+  /** A symbol reads a provided value (React: `useContext(AuthContext)`, `use(AuthContext)`). */
+  | "consumes";
 
 /**
  * A directed edge between two symbols in the dependency graph.
@@ -46,6 +80,26 @@ export interface DependencyEdge {
   from: string;
   to: string;
   kind: DependencyEdgeKind;
+}
+
+/** What the host knows about the workspace, passed to `resolveDependencies`. */
+export interface DependencyResolutionContext {
+  /**
+   * Names of the workspace's own packages, from its package.json files. In a
+   * monorepo, `import { X } from "@acme/ui"` may name a project symbol;
+   * imports from any other package can't.
+   */
+  workspacePackages: ReadonlySet<string>;
+}
+
+/** What the host knows about the workspace, passed to `indexFile`. */
+export interface IndexFileContext {
+  /**
+   * Packages the workspace depends on, from its package.json files
+   * (dependencies, devDependencies, peerDependencies). Lets a plugin apply a
+   * framework's file conventions (Next.js `pages/`) only where it is used.
+   */
+  dependencies?: ReadonlySet<string>;
 }
 
 /**
@@ -63,10 +117,12 @@ export interface LanguagePlugin {
   indexFile(
     filePath: string,
     content: string,
+    context?: IndexFileContext,
   ): IndexedSymbol[] | Promise<IndexedSymbol[]>;
   resolveDependencies?(
     symbols: IndexedSymbol[],
     projectFiles: Map<string, string>,
+    context?: DependencyResolutionContext,
   ): DependencyEdge[] | Promise<DependencyEdge[]>;
 }
 

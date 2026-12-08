@@ -11,6 +11,7 @@ When exploring or understanding code that minicode has indexed (TypeScript and J
 - **Use `find_references`** before modifying a symbol to understand its impact.
 - **Use `get_dependencies`** to understand what a symbol depends on before making changes.
 - **Use `find_path`** to understand how two symbols are connected through the dependency graph.
+- **Use `get_component_tree`** in React projects to see a component's render tree and the hooks and contexts it uses, or who uses a hook or context.
 
 ## Resources
 

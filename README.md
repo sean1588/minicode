@@ -125,6 +125,10 @@ From the AST, minicode builds a **dependency graph** of symbol relationships:
 | `references`| Type annotations like `: ModelResponse`                 |
 | `extends`   | `class X extends Y`                                     |
 | `implements`| `class X implements Y`                                 |
+| `renders`   | `<Child />` or `createElement(Child)` inside a React component |
+| `uses`      | `useAuth()` calling a hook defined in the project        |
+| `provides`  | `<AuthContext.Provider>` or React 19 `<AuthContext>`     |
+| `consumes`  | `useContext(AuthContext)` or `use(AuthContext)`          |
 
 The graph powers:
 
@@ -132,6 +136,39 @@ The graph powers:
 - **`get_dependencies`** — Returns the transitive closure of what a symbol calls or references.
 - **`find_references`** — Returns symbols that call or reference a given symbol.
 - **`read_symbol`** — Shows "Used by", "Calls", and "Referenced Types" derived from the graph.
+- **`get_component_tree`** (React projects only) — A component's or route's render tree with the hooks, contexts and stores each component uses; for a hook, its users; for a context, its providers and consumers; for a store, its readers.
+
+### React
+
+React isn't a separate language plugin: it is a set of patterns inside `.tsx`/`.jsx`/`.ts`/`.js` files, so the TypeScript plugin detects them (in `src/indexer/plugins/react.ts`) and records them through the SDK's framework-neutral `role` and `uses` symbol fields. Detection is syntactic:
+
+- **Components:** capitalized functions that create elements (JSX or `createElement`), return their `children`, or are wrapped in `memo`/`forwardRef`/`observer` or a HOC (`withRouter(X)`, `connect(...)(X)`); classes that extend React's `Component`/`PureComponent` (imported from `react` or written `React.Component`); `lazy`/`dynamic`/`loadable` loaders, which render the component the module exports; and styled components (`styled.button`, `styled(Link)`, from styled-components, Emotion, MUI, Linaria or goober). An anonymous default export is named after its file (`Banner/index.tsx` → `Banner`, `app/users/page.tsx` → `UsersPage`).
+- **Hooks:** `use*` functions in React files: files that import a React module, create elements, or call a hook imported from the project. A `useConfig()` in a plain TypeScript project stays a function.
+- **Contexts:** `createContext(...)` variables.
+- **Routes:** named by their full path (`/users/:id`). React Router `<Route>` elements and route objects (in `createBrowserRouter`/`useRoutes` arrays, or typed `RouteObject[]`), nested routes joined to their parent's path; TanStack Router `createFileRoute("/path")`; and, in projects that depend on `next`, Next.js pages (`app/**/page.tsx`, `pages/**`, route groups left out). A route renders its element or component and its child routes; a Next.js layout is rendered by the route of its directory (or the routes below it). The component rendering a route table renders its top routes.
+- **Stores:** Zustand `create`, Jotai and Recoil atoms, Redux Toolkit `createSlice`/`configureStore`, Redux `createStore`, Valtio `proxy`, each imported from its library. Any reference to a store (`useBearStore()`, `useAtom(countAtom)`, `counterSlice.actions`) is a `consumes` edge.
+- **Client and server:** symbols in a `use client` file are labeled client (`- Counter (client component)`); functions in a `use server` file, or with their own `"use server"`, are server actions.
+
+References follow each file's imports, for every edge kind, not just React ones:
+
+- **Named and default imports** resolve to the exact symbol, through barrel re-exports (`export { X } from`, `export *`, `export { default as X }`).
+- **Package and asset imports** (`@mui/material`, `./logo.svg`) never match a project symbol, even one with the same name.
+- **Path aliases** (`@/components/Button`) are matched to a project file by path suffix.
+- **Sibling packages in a monorepo** (named in a `package.json`) are looked up by name.
+
+The code map labels symbols by role (`- Header (component)`), and `search_code_map` accepts a role as its `kind` filter. The web UI's graph pane gets a **React** button when the project has React symbols. It opens filter chips (routes, components, hooks, contexts, stores) that narrow the graph, its search and its expansion to those roles. Each role has its own node shape and colour, and client components have a dashed border.
+
+`get_component_tree` is registered (for the agent and over MCP) when the startup index holds React symbols. A project that gains its first component mid-session gets the tool next session.
+
+Without type checking, some patterns can't be resolved:
+
+- components passed as props
+- dynamic `<Comp />` variables
+- compound components like `<Tabs.Panel>`
+- higher-order components not named `with*` or `connect`
+- route paths that aren't string literals, and routes declared in another component's `<Routes>` (named by their relative path)
+- Redux reads through `useSelector`, which aren't linked to their slice
+- path aliases that match several files, which fall back to matching by name
 
 ### Why this differs from a tree-sitter-first approach
 
@@ -151,7 +188,8 @@ Advantages of this approach in minicode:
 
 | Language              | Extensions                   | Plugin   |
 | --------------------- | ---------------------------- | -------- |
-| TypeScript/JavaScript | `.ts`, `.tsx`, `.js`, `.jsx` | Built-in |
+| TypeScript/JavaScript (incl. React) | `.ts`, `.tsx`, `.js`, `.jsx` | Built-in |
+| Python                | `.py`, `.pyi`                | Built-in |
 
 
 ### Installing Plugins

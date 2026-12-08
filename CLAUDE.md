@@ -52,7 +52,8 @@ The agent-sdk workspace must build before the root: `npm run build --workspace=p
 
 **Root `src/`** — The application layer. Builds on the SDK and adds:
 - AST-based project indexing and dependency graph (`src/indexer/`)
-- Graph-aware tools: read_symbol, find_references, get_dependencies, find_path, search_code_map (`src/tools/`)
+- Graph-aware tools: read_symbol, find_references, get_dependencies, find_path, search_code_map, get_component_tree for React projects (`src/tools/`)
+- React detection (`src/indexer/plugins/react.ts`) inside the TypeScript plugin: framework roles (`role`/`uses` on symbols) and `renders`/`uses`/`provides`/`consumes` edges
 - Web server with REST API, WebSocket streaming, OpenAI-compatible endpoint, MCP server (`src/serve/`)
 - Ink terminal UI (`src/ui/`)
 - Browser client for the web UI — vanilla JS, no framework, bundled by esbuild (`src/web/`)

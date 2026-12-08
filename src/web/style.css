@@ -179,7 +179,8 @@ h1 .logo-glyph svg {
   background: var(--bg-hover);
 }
 
-/* Graph toggle active state */
+/* Graph toggle and React filters open state */
+#graph-react-filters-toggle.active,
 #graph-toggle.active {
   background: var(--accent-soft);
   border-color: var(--accent-line);
@@ -681,6 +682,51 @@ h1 .logo-glyph svg {
   width: 240px;
 }
 
+/* React role filters: a chip per role, filled while the graph is filtered to it */
+#graph-react-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-surface);
+  flex-shrink: 0;
+}
+.graph-filters-label {
+  margin-right: 4px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-dim);
+}
+.graph-filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border: 1px solid var(--border-mid);
+  border-radius: 99px;
+  background: transparent;
+  color: var(--text-dim);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  cursor: pointer;
+}
+.graph-filter-chip::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  border: 1.5px solid var(--chip-color);
+}
+.graph-filter-chip:hover { color: var(--text); }
+.graph-filter-chip.active {
+  color: var(--text);
+  border-color: var(--chip-color);
+}
+.graph-filter-chip.active::before { background: var(--chip-color); }
+.graph-filter-count { opacity: 0.6; }
+
 /* ── Graph stage ─────────────────────────────────────────────────────── */
 #graph-stage {
   display: flex;
@@ -759,6 +805,13 @@ h1 .logo-glyph svg {
 }
 .graph-onboarding-title { font-size: 14px; font-weight: 600; opacity: 0.45; }
 .graph-onboarding-subtitle { font-size: 12px; opacity: 0.35; line-height: 1.5; }
+.graph-notice {
+  position: absolute; top: 8px; left: 50%; transform: translateX(-50%); z-index: 10;
+  pointer-events: none; max-width: calc(100% - 16px);
+  padding: 3px 10px; border: 1px solid var(--border); border-radius: 99px;
+  background: var(--bg);
+  font-size: 11px; color: var(--text-dim); text-align: center;
+}
 
 /* ── Analysis panel ──────────────────────────────────────────────────── */
 #analysis-panel {
@@ -1170,6 +1223,16 @@ footer {
   display: flex; align-items: center; gap: 8px; margin-bottom: 6px;
 }
 .detail-name { font-size: 15px; font-weight: 600; color: var(--text); word-break: break-all; }
+
+.detail-hook-list { display: flex; flex-wrap: wrap; gap: 4px; }
+.detail-hook-chip {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--border);
+  color: var(--text-dim);
+}
 
 .detail-kind-badge {
   font-size: 10px;

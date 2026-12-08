@@ -13,6 +13,10 @@ import type {
 } from "./types.js";
 
 const CACHE_FILENAME = "index.json";
+// Bump when the shape or meaning of indexed data changes (v2: React roles and
+// edges; v3: import-aware edges, React roles only on React evidence; v4:
+// routes, stores, directives, more component patterns).
+const CACHE_VERSION = 4;
 const SKIP_DIRS = new Set(["node_modules", ".git", "dist", "build", "coverage"]);
 
 function hashWorkspacePath(workspaceRoot: string): string {
@@ -29,7 +33,7 @@ export function getWorkspaceCacheDir(workspaceRoot: string): string {
 }
 
 interface CachePayload {
-  version: 1;
+  version: typeof CACHE_VERSION;
   fileHashes: Record<string, string>;
   symbols: [string, IndexedSymbol][];
   files: [string, IndexedSymbol[]][];
@@ -115,7 +119,7 @@ export async function saveIndex(
   fileHashes: Map<string, string>,
 ): Promise<void> {
   const payload: CachePayload = {
-    version: 1,
+    version: CACHE_VERSION,
     fileHashes: Object.fromEntries(fileHashes),
     symbols: [...index.symbols.entries()],
     files: [...index.files.entries()],
@@ -152,7 +156,7 @@ export async function loadIndex(
     return null;
   }
 
-  if (payload.version !== 1 || !payload.fileHashes) return null;
+  if (payload.version !== CACHE_VERSION || !payload.fileHashes) return null;
   if (!hashesMatch(payload.fileHashes, fileHashes)) return null;
 
   const symbols = new Map<string, IndexedSymbol>(

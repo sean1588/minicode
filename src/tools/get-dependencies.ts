@@ -1,6 +1,6 @@
 import type { ToolDefinition } from "@sean.holung/minicode-sdk";
 import { expectNonEmptyString, expectOptionalNumber } from "@sean.holung/minicode-sdk";
-import { getSymbolDisplayName } from "../indexer/symbol-names.js";
+import { getSymbolDisplayName, getSymbolKindLabel } from "../indexer/symbol-names.js";
 import type { ProjectIndex } from "../indexer/types.js";
 import {
   formatAmbiguousSymbolMatches,
@@ -12,6 +12,7 @@ export function createGetDependenciesTool(
 ): ToolDefinition {
   return {
     name: "get_dependencies",
+    traits: { symbolInput: true, structural: true, stateSensitive: true },
     description:
       "Get the dependency cone of a symbol — everything it calls or depends on. Use to understand implementation and data flow. Prefer over reading full files.",
     inputSchema: {
@@ -59,7 +60,7 @@ export function createGetDependenciesTool(
 
       const shown = cone.slice(skip, skip + limit);
       const lines = shown.map((s) => {
-        const header = `${s.kind} ${getSymbolDisplayName(s)}`;
+        const header = `${getSymbolKindLabel(s)} ${getSymbolDisplayName(s)}`;
         return `${header}\n  ${s.signature}`;
       });
       const remaining = cone.length - skip - shown.length;

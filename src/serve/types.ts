@@ -71,6 +71,8 @@ export interface ServerToolCallStartMessage {
   type: "tool_call_start";
   name: string;
   input: Record<string, unknown>;
+  /** The symbol the call is about, for tools that take one (the graph highlights it). */
+  symbol?: string;
 }
 
 export interface ServerToolCallEndMessage {

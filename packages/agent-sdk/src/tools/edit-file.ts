@@ -42,6 +42,7 @@ export function createEditFileTool(
 ): ToolDefinition {
   return {
     name: "edit_file",
+    traits: { mutating: true },
     description:
       "Replace exactly one instance of old_string with new_string in a file.",
     inputSchema: {

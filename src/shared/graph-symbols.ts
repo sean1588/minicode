@@ -5,6 +5,35 @@ export interface GraphSymbolNodeLike {
   exported?: boolean;
 }
 
+export interface KindLabelSource {
+  kind?: string | undefined;
+  role?: string | undefined;
+  directive?: string | undefined;
+}
+
+/**
+ * Kind label for a symbol or graph node: its framework role (React
+ * component, hook, context, route, store) when it has one, otherwise its
+ * syntactic kind, qualified by a directive: `client component`, and
+ * `server action` for a `use server` function.
+ */
+export function formatKindLabel(source: KindLabelSource): string {
+  const base = source.role || source.kind || "symbol";
+  if (source.directive === "use client") return `client ${base}`;
+  if (source.directive === "use server") return source.role ? `server ${base}` : "server action";
+  return base;
+}
+
+/** The graph's counterpart of getSymbolKindLabel. */
+export function getGraphNodeKindLabel(node: KindLabelSource): string {
+  return formatKindLabel(node);
+}
+
+/** Key into the role and kind styles: the role when there is one, else the kind. */
+export function getGraphNodeStyleKey(node: KindLabelSource): string {
+  return node.role || node.kind || "symbol";
+}
+
 function dedupe(values: string[]): string[] {
   return [...new Set(values.filter((value) => value.length > 0))];
 }

@@ -36,12 +36,14 @@ interface LanguagePlugin {
   indexFile(
     filePath: string,
     content: string,
+    context?: IndexFileContext,
   ): IndexedSymbol[] | Promise<IndexedSymbol[]>;
 
   /** Optional: resolve dependency edges between symbols (for find_references, get_dependencies). May be sync or async. */
   resolveDependencies?(
     symbols: IndexedSymbol[],
     projectFiles: Map<string, string>,
+    context?: DependencyResolutionContext,
   ): DependencyEdge[] | Promise<DependencyEdge[]>;
 }
 ```
@@ -59,13 +61,17 @@ canIndex(filePath: string): boolean {
 }
 ```
 
-### `indexFile(filePath: string, content: string): IndexedSymbol[]`
+### `indexFile(filePath: string, content: string, context?: IndexFileContext): IndexedSymbol[]`
 
 Parse the file content and return an array of extracted symbols. This is the core method. See [IndexedSymbol](#indexedsymbol) below for the required shape.
+
+The optional `context.dependencies` holds the packages the workspace depends on (`dependencies`, `devDependencies` and `peerDependencies` of its `package.json` files). A plugin can use it to apply a framework's file conventions only where the framework is used: the TypeScript plugin treats `pages/**` as Next.js routes only when the project depends on `next`.
 
 ### `resolveDependencies?` (optional)
 
 If implemented, returns directed edges between symbols. Used for `find_references` and `get_dependencies`. Not required for a basic plugin.
+
+The optional `context.workspacePackages` holds the names of the workspace's own packages (from its `package.json` files). A plugin can use it to tell an import from a sibling package in a monorepo, which may name a project symbol, apart from a third-party import, which can't.
 
 ---
 
@@ -101,6 +107,22 @@ interface IndexedSymbol {
 
   /** Reserved for future use; pass empty array */
   dependencies: string[];
+
+  /** Optional: JSDoc or equivalent, shown in search results */
+  docComment?: string;
+
+  /**
+   * Optional: framework role, e.g. "component", "hook", "context", "route" or "store" for
+   * React. Shown in place of `kind` in agent output (code map, search
+   * results) and used by the web UI's React role filters.
+   */
+  role?: string;
+
+  /** Optional: named framework APIs the symbol uses (e.g. the hooks a React component calls) */
+  uses?: string[];
+
+  /** Optional: a directive that changes where the symbol runs, as written (React: "use client", "use server") */
+  directive?: string;
 }
 ```
 
@@ -143,7 +165,12 @@ interface DependencyEdge {
   /** Qualified name of the symbol being depended on */
   to: string;
 
-  /** One of: "calls" | "imports" | "extends" | "implements" | "references" */
+  /**
+   * One of: "calls" | "imports" | "extends" | "implements" | "references",
+   * or a framework edge: "renders" | "uses" | "provides" | "consumes"
+   * (React: component renders component, symbol uses hook, symbol provides
+   * or consumes context).
+   */
   kind: DependencyEdgeKind;
 }
 ```

@@ -111,10 +111,13 @@ export type {
   CodeMapResult,
   DependencyEdge,
   DependencyEdgeKind,
+  DependencyResolutionContext,
+  IndexFileContext,
   IndexedSymbol,
   LanguagePlugin,
   ProjectIndex,
   SymbolKind,
+  SymbolRole,
 } from "./indexer/types.js";
 
 // MCP client integration

@@ -77,34 +77,9 @@ function formatToolCallForProgress(toolCall: ToolCall, maxArgsLen = 100): string
   return `${toolCall.name}(${truncated})`;
 }
 
-/** Tools whose "name" input parameter refers to a symbol in the index. */
-const SYMBOL_TOOLS = new Set([
-  "read_symbol",
-  "find_references",
-  "get_dependencies",
-  "search_code_map",
-]);
-
-const MUTATING_TOOLS = new Set([
-  "edit_file",
-  "write_file",
-]);
-
-const STATE_SENSITIVE_TOOLS = new Set([
-  "find_path",
-  "find_references",
-  "get_dependencies",
-  "read_file",
-  "read_symbol",
-  "run_command",
-  "search",
-  "search_code_map",
-]);
-
-function isStateSensitiveFingerprint(fingerprint: string): boolean {
+function fingerprintToolName(fingerprint: string): string {
   const separatorIndex = fingerprint.indexOf(":");
-  const toolName = separatorIndex === -1 ? fingerprint : fingerprint.slice(0, separatorIndex);
-  return STATE_SENSITIVE_TOOLS.has(toolName);
+  return separatorIndex === -1 ? fingerprint : fingerprint.slice(0, separatorIndex);
 }
 
 /**
@@ -121,9 +96,10 @@ function getRepeatThreshold(toolName: string): number {
   return 3;
 }
 
-function clearStateSensitiveFingerprints(fingerprints: string[]): void {
+/** Forget calls whose results a workspace change may have made stale (see ToolTraits). */
+function clearStateSensitiveFingerprints(fingerprints: string[], tools: ToolRegistry): void {
   for (let index = fingerprints.length - 1; index >= 0; index -= 1) {
-    if (isStateSensitiveFingerprint(fingerprints[index]!)) {
+    if (tools.getTraits(fingerprintToolName(fingerprints[index]!)).stateSensitive) {
       fingerprints.splice(index, 1);
     }
   }
@@ -158,10 +134,11 @@ function loopGuardNudge(repeatedCalls: number, fireNumber: number): string {
 }
 
 /**
- * Extract the symbol name from a tool call input if the tool is symbol-aware.
+ * Extract the symbol name from a tool call input if the tool takes a symbol
+ * (see ToolTraits).
  */
-function extractFocusSymbol(toolCall: ToolCall): string | undefined {
-  if (!SYMBOL_TOOLS.has(toolCall.name)) {
+function extractFocusSymbol(toolCall: ToolCall, tools: ToolRegistry): string | undefined {
+  if (!tools.getTraits(toolCall.name).symbolInput) {
     return undefined;
   }
   const name = toolCall.input.name ?? toolCall.input.symbol ?? toolCall.input.query;
@@ -237,6 +214,8 @@ export type UiUpdateToolCallStart = {
   type: "tool_call_start";
   name: string;
   input: Record<string, unknown>;
+  /** The symbol the call is about, for tools that take one. */
+  symbol?: string;
 };
 export type UiUpdateToolCallEnd = {
   type: "tool_call_end";
@@ -822,7 +801,7 @@ export class CodingAgent {
         }
 
         // Track symbol focus from symbol-aware tool calls
-        const focusSymbol = extractFocusSymbol(toolCall);
+        const focusSymbol = extractFocusSymbol(toolCall, this.toolRegistry);
         if (focusSymbol) {
           this.focusTracker.addSymbol(focusSymbol);
         }
@@ -835,6 +814,7 @@ export class CodingAgent {
             type: "tool_call_start",
             name: toolCall.name,
             input: toolCall.input,
+            ...(focusSymbol && { symbol: focusSymbol }),
           });
         }
         if (this.verbose) {
@@ -898,8 +878,8 @@ export class CodingAgent {
           toolName: toolCall.name,
           content: toolResult,
         });
-        if (MUTATING_TOOLS.has(toolCall.name)) {
-          clearStateSensitiveFingerprints(recentToolCallFingerprints);
+        if (this.toolRegistry.getTraits(toolCall.name).mutating) {
+          clearStateSensitiveFingerprints(recentToolCallFingerprints, this.toolRegistry);
         }
       }
     }

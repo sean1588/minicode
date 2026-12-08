@@ -87,14 +87,6 @@ function getGitCommitSha(): string {
   }
 }
 
-const STRUCTURAL_TOOLS = new Set([
-  "read_symbol",
-  "find_references",
-  "get_dependencies",
-  "search_code_map",
-  "find_path",
-]);
-
 function sanitizeTaskId(taskId: string): string {
   return taskId.replace(/[^a-z0-9-_]+/gi, "-");
 }
@@ -208,12 +200,13 @@ function getTrackedSymbolNames(
 }
 
 function trackStructuralFileReads(
-  toolName: string,
+  tool: ToolDefinition,
   projectIndex: ProjectIndex | undefined,
   input: Record<string, unknown>,
   filesRead: Set<string>,
 ): void {
-  if (!projectIndex || !STRUCTURAL_TOOLS.has(toolName)) {
+  const toolName = tool.name;
+  if (!projectIndex || !tool.traits?.structural) {
     return;
   }
 
@@ -269,9 +262,9 @@ export async function runBenchmarkTask(
           }
         }
 
-        trackStructuralFileReads(tool.name, toolset.projectIndex, input, filesRead);
+        trackStructuralFileReads(tool, toolset.projectIndex, input, filesRead);
 
-        if (STRUCTURAL_TOOLS.has(tool.name)) {
+        if (tool.traits?.structural) {
           for (const symbolName of getTrackedSymbolNames(tool.name, input)) {
             symbolsQueried.add(symbolName);
           }

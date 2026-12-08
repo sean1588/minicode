@@ -33,6 +33,7 @@ export function createWriteFileTool(
 ): ToolDefinition {
   return {
     name: "write_file",
+    traits: { mutating: true },
     description:
       "Create or overwrite a file with the provided content.",
     inputSchema: {

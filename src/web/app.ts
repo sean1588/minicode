@@ -12,6 +12,8 @@ interface ServerMessage {
   message?: string;
   name?: string;
   input?: Record<string, string>;
+  /** On tool_call_start: the symbol the call is about, if the tool takes one. */
+  symbol?: string;
   result?: string;
   elapsedMs?: number;
   usage?: { inputTokens: number; outputTokens: number };
@@ -825,13 +827,7 @@ function handleServerMessage(msg: ServerMessage): void {
     case "tool_call_start":
       hadToolCalls = true;
       addToolCall(msg.name || '', msg.input || {});
-      {
-        const symbolTools = ['read_symbol', 'get_dependencies', 'find_references'];
-        if (symbolTools.includes(msg.name || '')) {
-          const symName = msg.input?.name || msg.input?.symbol || msg.input?.qualifiedName;
-          if (symName) highlightAgentActivity(symName);
-        }
-      }
+      if (msg.symbol) highlightAgentActivity(msg.symbol);
       break;
 
     case "tool_call_end":

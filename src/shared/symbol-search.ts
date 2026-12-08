@@ -2,6 +2,8 @@ export interface SymbolSearchCandidateRecord {
   name: string;
   qualifiedName: string;
   kind: string;
+  /** Framework role (e.g. component, hook); the kind filter matches it too. */
+  role?: string | undefined;
   filePath: string;
   startLine: number;
   exported?: boolean;
@@ -190,7 +192,11 @@ export function searchSymbols<T>(
   const limit = Math.max(1, options.limit ?? 30);
 
   const filtered = candidates.filter((candidate) => {
-    if (normalizedKind && candidate.record.kind.toLowerCase() !== normalizedKind) {
+    if (
+      normalizedKind &&
+      candidate.record.kind.toLowerCase() !== normalizedKind &&
+      candidate.record.role?.toLowerCase() !== normalizedKind
+    ) {
       return false;
     }
     return true;

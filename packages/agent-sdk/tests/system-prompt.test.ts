@@ -133,3 +133,18 @@ test("system prompt includes specialized tool guidance when present", () => {
   assert.ok(prompt.includes("PREFER read_symbol"));
   assert.ok(prompt.includes("find_references"));
 });
+
+test("system prompt mentions get_component_tree only when the tool is present", () => {
+  const config = createTestAgentConfig("/tmp");
+  const tool = (name: string) => ({
+    name,
+    description: name,
+    input_schema: { type: "object", properties: {} },
+  });
+
+  const withTree = buildSystemPrompt({ config, tools: [tool("read_symbol"), tool("get_component_tree")] });
+  assert.ok(withTree.includes("use get_component_tree"));
+
+  const without = buildSystemPrompt({ config, tools: [tool("read_symbol")] });
+  assert.ok(!without.includes("get_component_tree"));
+});

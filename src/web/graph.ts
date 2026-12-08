@@ -14,7 +14,7 @@ import {
   type AnalysisFindingFilter,
   type StructuralAnalysisReport,
 } from './analysis-helpers.ts';
-import { KIND_COLORS, buildStylesheet } from '../shared/graph-styles.ts';
+import { KIND_COLORS, ROLE_STYLES, buildStylesheet } from '../shared/graph-styles.ts';
 import {
   buildGraphFileIndex,
   buildGraphSearchResults,
@@ -22,10 +22,24 @@ import {
 } from '../shared/graph-search.ts';
 import {
   buildFileFocusedSelection,
+  buildGraphEdgeId,
   buildGraphEdgeIndex,
 } from '../shared/graph-selection.ts';
 import {
+  REACT_ROLE_FILTERS,
+  countReactRoles,
+  filterNodesByRole,
+  hasReactStructure,
+  hiddenByFilter,
+  joinWords,
+  resolveHookChips,
+  roleFilterLabels,
+  selectEdgesWithin,
+} from '../shared/react-graph.ts';
+import {
   compareGraphNodeIds,
+  getGraphNodeKindLabel,
+  getGraphNodeStyleKey,
   getGraphNodeLabel,
   resolveGraphNodeIds,
 } from '../shared/graph-symbols.ts';
@@ -74,6 +88,7 @@ interface CyEvent {
 interface GraphNode {
   id?: string;
   name?: string;
+  symbolName?: string;
   qualifiedName?: string;
   kind?: string;
   filePath?: string;
@@ -81,6 +96,12 @@ interface GraphNode {
   exported?: boolean;
   startLine?: number;
   endLine?: number;
+  /** Framework role, e.g. React route, component, hook, context, or store. */
+  role?: string;
+  /** Framework APIs used, e.g. the hooks a React component calls. */
+  uses?: string[];
+  /** `use client` or `use server`, when the symbol is under one. */
+  directive?: string;
 }
 
 interface GraphEdge {
@@ -116,11 +137,22 @@ interface RefreshGraphDataOptions {
 let cy: CyInstance | null = null;
 const graphNodes = new Map<string, GraphNode>();
 let graphEdges: GraphEdge[] = [];
-let fileToSymbolIds = new Map<string, string[]>();
-// Adjacency index: node id → edges touching that node (O(1) neighbor lookup)
+// What the graph shows under the React role filter (everything while it's
+// off), derived from the snapshot by
+// rebuildViewData(): its nodes, an adjacency index of its edges (node id →
+// edges touching that node, for O(1) neighbor lookup), its files, and its
+// search candidates in rank order.
+let viewNodes = new Map<string, GraphNode>();
 let edgeIndex = new Map<string, GraphEdge[]>();
+let fileToSymbolIds = new Map<string, string[]>();
+let viewSymbolIds: string[] = [];
+// React roles the graph is filtered to; empty means no filter. The React
+// button opens the chips that toggle them.
+const roleFilter = new Set<string>();
+let reactFiltersOpen = false;
+// Canvas nodes the role filter took off, put back when it lets them through.
+const filteredOutIds = new Set<string>();
 const pinnedNames = new Set<string>();
-let allSymbolNames: string[] = [];
 let initialized = false;
 let analysisReport: StructuralAnalysisReport | null = null;
 let activeAnalysisFindingId: string | null = null;
@@ -173,11 +205,7 @@ export async function initGraph(): Promise<void> {
       return;
     }
 
-    seedPinnedSymbolsOrOnboarding(
-      graphNodes.size === 0
-        ? 'No JavaScript or TypeScript symbols are indexed yet. Create a file, then refresh the graph.'
-        : undefined,
-    );
+    seedViewOrOnboarding();
 
   } catch (err) {
     console.error('Graph init failed:', err);
@@ -195,7 +223,9 @@ export async function refreshGraphData(options: RefreshGraphDataOptions = {}): P
     showFeedback = false,
   } = options;
   const refreshBtn = document.getElementById('graph-refresh') as HTMLButtonElement | null;
-  const visibleIds = preserveVisible ? cy.nodes().map((node: CyElement) => node.id()) : [];
+  const visibleIds = preserveVisible
+    ? [...cy.nodes().map((node: CyElement) => node.id()), ...filteredOutIds]
+    : [];
 
   if (showFeedback && refreshBtn) {
     refreshBtn.disabled = true;
@@ -243,6 +273,8 @@ export function highlightAgentActivity(symbolName: string): void {
     pulseDuration: 2000,
     animate: false,
     openDetail: true,
+    // The agent reading a plain function shouldn't turn the user's filter off.
+    keepFilter: true,
   });
 }
 
@@ -311,9 +343,8 @@ function applyGraphSnapshot(graphData: GraphResponse, focusData: FocusResponse):
     target: e.target || e.to || '',
     kind: (e.kind || e.type || 'references').toLowerCase(),
   })).filter((edge) => edge.source && edge.target);
-  edgeIndex = buildGraphEdgeIndex(graphEdges);
-  fileToSymbolIds = buildGraphFileIndex(graphNodes);
-  allSymbolNames = Array.from(graphNodes.keys()).sort();
+  syncReactAvailability();
+  rebuildViewData();
 
   pinnedNames.clear();
   for (const pinned of focusData.pinned || []) {
@@ -347,18 +378,19 @@ function resetAnalysisForGraphRefresh(): void {
 function renderGraphAfterDataRefresh(previousVisibleIds: string[], preserveVisible: boolean): void {
   if (!cy) return;
 
-  cy.elements().remove();
-  document.getElementById('symbol-detail')?.classList.add('hidden');
-  syncDetailPanelLayout();
+  clearCanvas();
 
-  const visibleIds = preserveVisible
-    ? [...new Set(previousVisibleIds)].filter((id) => graphNodes.has(id))
-    : [];
-
-  for (const id of visibleIds) {
-    addNodeToGraph(id);
+  const previousIds = preserveVisible ? [...new Set(previousVisibleIds)] : [];
+  for (const id of previousIds) {
+    if (viewNodes.has(id)) {
+      addNodeToGraph(id);
+    } else if (graphNodes.has(id)) {
+      // Still there, just filtered out: keep it for when the filter lets it through.
+      filteredOutIds.add(id);
+    }
   }
   connectExistingNodes();
+  syncFilterNotice();
 
   if (cy.nodes().length > 0) {
     refreshAnalysisGraphState();
@@ -366,11 +398,168 @@ function renderGraphAfterDataRefresh(previousVisibleIds: string[], preserveVisib
     return;
   }
 
+  seedViewOrOnboarding();
+}
+
+/** Seed an empty canvas: pinned symbols, or the onboarding hint. */
+function seedViewOrOnboarding(): void {
   seedPinnedSymbolsOrOnboarding(
     graphNodes.size === 0
       ? 'No JavaScript or TypeScript symbols are indexed yet. Create a file, then refresh the graph.'
       : undefined,
   );
+}
+
+/** Remove everything from the canvas, with the detail panel and notices. */
+function clearCanvas(): void {
+  if (!cy) return;
+  cy.elements().remove();
+  filteredOutIds.clear();
+  document.getElementById('symbol-detail')?.classList.add('hidden');
+  syncDetailPanelLayout();
+  syncFilterNotice();
+}
+
+/**
+ * Offer the React button only when the project has React symbols, and drop
+ * a filter the snapshot no longer has anything for.
+ */
+function syncReactAvailability(): void {
+  const available = hasReactStructure(graphNodes.values());
+  document.getElementById('graph-react-filters-toggle')?.classList.toggle('hidden', !available);
+  if (!available) {
+    reactFiltersOpen = false;
+    roleFilter.clear();
+  }
+  syncReactFilters();
+}
+
+/** The React button's state, the role chips under it, and the search placeholder. */
+function syncReactFilters(): void {
+  const button = document.getElementById('graph-react-filters-toggle');
+  if (button) {
+    button.classList.toggle('active', reactFiltersOpen);
+    button.setAttribute('aria-expanded', String(reactFiltersOpen));
+  }
+  const searchInput = document.getElementById('graph-search') as HTMLInputElement | null;
+  if (searchInput) {
+    searchInput.placeholder = roleFilter.size > 0
+      ? `Search ${joinWords([...roleFilterLabels(roleFilter), 'files'], 'or')}...`
+      : 'Search symbols or files...';
+  }
+
+  const container = document.getElementById('graph-react-filters');
+  if (!container) return;
+  container.classList.toggle('hidden', !reactFiltersOpen);
+  if (!reactFiltersOpen) return;
+  const counts = countReactRoles(graphNodes.values());
+  container.innerHTML = '<span class="graph-filters-label">Show only</span>' + REACT_ROLE_FILTERS
+    .filter(({ role }) => counts.has(role))
+    .map(({ role, label }) => {
+      const on = roleFilter.has(role);
+      const color = ROLE_STYLES[role]?.border ?? '#565f89';
+      const title = on ? `Stop filtering to ${label.toLowerCase()}` : `Show only ${label.toLowerCase()}`;
+      return `<button type="button" class="graph-filter-chip${on ? ' active' : ''}" data-role="${role}" aria-pressed="${on}" style="--chip-color:${color}" title="${title}">${label}<span class="graph-filter-count">${counts.get(role)}</span></button>`;
+    })
+    .join('');
+}
+
+/** Open or close the React filters; closing turns the filter off. */
+function toggleReactFilters(): void {
+  reactFiltersOpen = !reactFiltersOpen;
+  if (!reactFiltersOpen && roleFilter.size > 0) {
+    roleFilter.clear();
+    applyRoleFilter();
+    return;
+  }
+  syncReactFilters();
+}
+
+/** Add a role to the filter or take it off, and update the canvas to match. */
+function toggleRoleFilter(role: string): void {
+  if (roleFilter.has(role)) roleFilter.delete(role);
+  else roleFilter.add(role);
+  applyRoleFilter();
+}
+
+/**
+ * Bring the canvas in line with the role filter, in place: nodes it now
+ * leaves out come off (and are remembered), and nodes it took off earlier
+ * that it now lets through go back on, so turning the filter off restores
+ * what was there.
+ */
+function applyRoleFilter(): void {
+  syncReactFilters();
+  rebuildViewData();
+  if (!cy) return;
+
+  const detailEl = document.getElementById('symbol-detail');
+  for (const id of cy.nodes().map((n: CyElement) => n.id())) {
+    if (viewNodes.has(id)) continue;
+    cy.getElementById(id).remove();
+    filteredOutIds.add(id);
+    if (detailEl?.dataset.symbol === id) {
+      detailEl.classList.add('hidden');
+      syncDetailPanelLayout();
+    }
+  }
+  for (const id of [...filteredOutIds]) {
+    if (!viewNodes.has(id)) continue;
+    filteredOutIds.delete(id);
+    addNodeToGraph(id);
+  }
+  connectExistingNodes();
+  syncFilterNotice();
+  refreshAnalysisGraphState();
+  runLayout();
+}
+
+/** Say what the filter shows while it's on, and how much of the canvas it hides. */
+function syncFilterNotice(): void {
+  if (roleFilter.size === 0) {
+    clearGraphNotice();
+    return;
+  }
+  const hidden = filteredOutIds.size;
+  showGraphNotice(
+    `Showing only ${joinWords(roleFilterLabels(roleFilter), 'and')}` +
+      (hidden > 0 ? ` · ${hidden} other symbol${hidden === 1 ? '' : 's'} hidden` : ''),
+  );
+}
+
+/** Derive what the role filter lets through: nodes, edge index, files, and search order. */
+function rebuildViewData(): void {
+  viewNodes = filterNodesByRole(graphNodes, roleFilter);
+  const viewEdges = roleFilter.size > 0 ? selectEdgesWithin(graphEdges, viewNodes) : graphEdges;
+  edgeIndex = buildGraphEdgeIndex(viewEdges);
+  fileToSymbolIds = buildGraphFileIndex(viewNodes);
+  viewSymbolIds = [...viewNodes.keys()].sort().sort((a, b) => compareGraphNodeIds(a, b, graphNodes));
+}
+
+/**
+ * Make sure the graph can show `ids` before navigating to them: following a
+ * link to a symbol the role filter hides (a plain function, an analysis
+ * finding) turns the filter off instead of doing nothing.
+ */
+function ensureViewShows(ids: readonly string[]): void {
+  if (roleFilter.size === 0 || !hiddenByFilter(ids, viewNodes, graphNodes)) return;
+  roleFilter.clear();
+  applyRoleFilter();
+}
+
+/** A one-line notice over the canvas, e.g. what a filter hides. */
+function showGraphNotice(text: string): void {
+  const cyEl = document.getElementById('cy');
+  if (!cyEl) return;
+  clearGraphNotice();
+  const notice = document.createElement('div');
+  notice.className = 'graph-notice';
+  notice.textContent = text;
+  cyEl.appendChild(notice);
+}
+
+function clearGraphNotice(): void {
+  document.querySelector('#cy .graph-notice')?.remove();
 }
 
 function seedPinnedSymbolsOrOnboarding(subtitle?: string): void {
@@ -459,9 +648,7 @@ function focusFileInGraph(filePath: string): void {
     fileIndex: fileToSymbolIds,
     edgeIndex,
   });
-  cy.elements().remove();
-  document.getElementById('symbol-detail')?.classList.add('hidden');
-  syncDetailPanelLayout();
+  clearCanvas();
 
   if (selection.nodeIds.length === 0) {
     const cyEl = document.getElementById('cy');
@@ -581,6 +768,11 @@ interface FocusSymbolOptions {
   zoom?: number;
   flashDuration?: number;
   openDetail?: boolean;
+  /**
+   * Keep the role filter, skipping symbols it hides, rather than turning it
+   * off (for focus the user didn't ask for).
+   */
+  keepFilter?: boolean;
 }
 
 async function focusSymbolInGraph(symbolId: string, options: FocusSymbolOptions = {}): Promise<void> {
@@ -607,9 +799,12 @@ async function focusSymbolsInGraph(symbolIds: string[], options: FocusSymbolOpti
     zoom = 1.2,
     flashDuration = 1200,
     openDetail = false,
+    keepFilter = false,
   } = options;
 
-  const uniqueIds = [...new Set(symbolIds)];
+  if (!keepFilter) ensureViewShows(symbolIds);
+  // Ids the filter hides are skipped (addNodeToGraph won't add them).
+  const uniqueIds = [...new Set(symbolIds)].filter((id) => viewNodes.has(id));
   let addedNodes = false;
   for (const symbolId of uniqueIds) {
     const beforeNodeCount = cy.nodes().length;
@@ -663,10 +858,13 @@ function addNodeToGraph(id: string): void {
   if (cy.getElementById(id).length > 0) return;
   removeOnboardingHint();
 
-  const nodeData = graphNodes.get(id);
+  // The one place the canvas gains nodes, so it enforces the role filter,
+  // whichever path asked for the node.
+  const nodeData = viewNodes.get(id);
   if (!nodeData) return;
 
   const kind = (nodeData.kind || 'function').toLowerCase();
+  const role = nodeData.role || '';
   const name = getGraphNodeLabel(nodeData, id);
   const file = nodeData.filePath || nodeData.file || '';
 
@@ -681,14 +879,23 @@ function addNodeToGraph(id: string): void {
       exported: !!nodeData.exported,
       startLine: nodeData.startLine,
       endLine: nodeData.endLine,
+      role,
+      uses: nodeData.uses || [],
+      directive: nodeData.directive || '',
     },
-    classes: [kind, pinnedNames.has(id) ? 'pinned' : ''].filter(Boolean).join(' '),
+    classes: [
+      kind,
+      role ? `role-${role}` : '',
+      // `use client` / `use server` borders (see buildStylesheet).
+      nodeData.directive ? `directive-${nodeData.directive.replace(/^use /, '')}` : '',
+      pinnedNames.has(id) ? 'pinned' : '',
+    ].filter(Boolean).join(' '),
   });
 }
 
 function addEdgeToGraph(edge: GraphEdge): void {
   if (!cy) return;
-  const edgeId = `${edge.source}->${edge.target}:${edge.kind}`;
+  const edgeId = buildGraphEdgeId(edge);
   if (cy.getElementById(edgeId).length > 0) return;
   if (cy.getElementById(edge.source).length === 0) return;
   if (cy.getElementById(edge.target).length === 0) return;
@@ -1058,6 +1265,7 @@ async function selectAnalysisFinding(findingId: string): Promise<void> {
   if (!analysisReport || !cy) return;
   const finding = analysisReport.findings.find((item) => item.id === findingId);
   if (!finding) return;
+  ensureViewShows(finding.symbols);
 
   const beforeNodeCount = cy.nodes().length;
   for (const symbol of finding.symbols) {
@@ -1186,7 +1394,7 @@ function connectExistingNodes(): void {
   for (const id of nodeIds) {
     const edges = edgeIndex.get(id) || [];
     for (const edge of edges) {
-      const edgeId = `${edge.source}->${edge.target}:${edge.kind}`;
+      const edgeId = buildGraphEdgeId(edge);
       if (visited.has(edgeId)) continue;
       visited.add(edgeId);
       if (nodeIds.has(edge.source) && nodeIds.has(edge.target)) {
@@ -1204,10 +1412,16 @@ async function showDetail(node: CyCollection, detailEl: HTMLElement): Promise<vo
     kind: node.data('kind') as string,
     file: node.data('file') as string,
     startLine: node.data('startLine') as number | undefined,
+    role: (node.data('role') as string | undefined) || '',
+    uses: (node.data('uses') as string[] | undefined) || [],
+    directive: (node.data('directive') as string | undefined) || '',
   };
   const isPinned = pinnedNames.has(data.qualifiedName);
-  const kind = data.kind || 'unknown';
-  const kindColor = KIND_COLORS[kind] ? KIND_COLORS[kind]!.border : '#565f89';
+  // React role (component/hook/context/route/store) is more telling than the
+  // syntactic kind; a directive qualifies it ("client component").
+  const kind = getGraphNodeKindLabel(data);
+  const styleKey = getGraphNodeStyleKey(data);
+  const kindColor = ROLE_STYLES[styleKey]?.border ?? KIND_COLORS[styleKey]?.border ?? '#565f89';
 
   let html = `
     <div class="detail-header">
@@ -1226,6 +1440,17 @@ async function showDetail(node: CyCollection, detailEl: HTMLElement): Promise<vo
   html += `<button class="detail-pin header-btn" data-name="${escapeHtml(data.qualifiedName)}">${isPinned ? 'Unpin' : 'Pin to focus'}</button>`;
   html += `<button class="detail-explain-btn header-btn" data-name="${escapeHtml(data.qualifiedName)}">Explain</button>`;
   html += `</div>`;
+
+  // Hooks defined in the project are clickable; external ones (useState, …) are plain chips.
+  const hookChips = resolveHookChips(data.qualifiedName, data.uses, graphEdges, graphNodes);
+  if (hookChips.length > 0) {
+    const hookColor = ROLE_STYLES.hook?.border ?? '#565f89';
+    const chips = hookChips.map((chip) => chip.target
+      ? `<a class="detail-link detail-hook-chip project-hook" style="color:${hookColor};border-color:${hookColor}66" data-target="${escapeHtml(chip.target)}">${escapeHtml(chip.name)}</a>`
+      : `<span class="detail-hook-chip">${escapeHtml(chip.name)}</span>`,
+    ).join('');
+    html += `<div class="detail-section" id="detail-hooks"><div class="detail-section-title">Hooks used</div><div class="detail-hook-list">${chips}</div></div>`;
+  }
 
   // Source
   html += `<div id="detail-source"><div class="detail-section-title">Source</div><pre class="detail-code">Loading...</pre></div>`;
@@ -1247,6 +1472,7 @@ async function showDetail(node: CyCollection, detailEl: HTMLElement): Promise<vo
   html += '<div class="detail-section" id="detail-refs"><div class="detail-section-title">References</div><div class="detail-section-list">Loading...</div></div>';
 
   detailEl.innerHTML = '<div class="resize-handle"></div>' + html;
+  detailEl.dataset.symbol = data.qualifiedName;
   detailEl.classList.remove('hidden');
   // Shrink the Cytoscape canvas to make room for the panel without changing
   // the user's current pan/zoom. Selection should not implicitly reset view.
@@ -1275,6 +1501,8 @@ async function showDetail(node: CyCollection, detailEl: HTMLElement): Promise<vo
     document.addEventListener('mousemove', onMove);
     document.addEventListener('mouseup', onUp);
   });
+
+  bindDetailLinks(detailEl, '#detail-hooks .detail-link');
 
   const pinBtn = detailEl.querySelector('.detail-pin') as HTMLButtonElement;
   pinBtn.addEventListener('click', async () => {
@@ -1394,22 +1622,28 @@ async function loadDepsAndRefs(name: string, detailEl: HTMLElement): Promise<voi
     }
 
     // Clicking a dep/ref link adds it to the graph and navigates
-    detailEl.querySelectorAll('.detail-link').forEach((link) => {
-      link.addEventListener('click', () => {
-        const target = (link as HTMLElement).dataset.target || '';
-        expandNodeAndLayout(target);
-        if (!cy) return;
-        const targetNode = cy.getElementById(target);
-        if (targetNode.length) {
-          cy.animate({ center: { eles: targetNode }, zoom: 1.5 }, { duration: 300 });
-          targetNode.flashClass('highlighted', 1000);
-          showDetail(targetNode, detailEl);
-        }
-      });
-    });
+    bindDetailLinks(detailEl, '#detail-deps .detail-link, #detail-refs .detail-link');
   } catch {
     // Silently fail
   }
+}
+
+/** Clicking a symbol link in the detail panel adds it to the graph and navigates to it. */
+function bindDetailLinks(detailEl: HTMLElement, selector: string): void {
+  detailEl.querySelectorAll(selector).forEach((link) => {
+    link.addEventListener('click', () => {
+      const target = (link as HTMLElement).dataset.target || '';
+      ensureViewShows([target]);
+      expandNodeAndLayout(target);
+      if (!cy) return;
+      const targetNode = cy.getElementById(target);
+      if (targetNode.length) {
+        cy.animate({ center: { eles: targetNode }, zoom: 1.5 }, { duration: 300 });
+        targetNode.flashClass('highlighted', 1000);
+        showDetail(targetNode, detailEl);
+      }
+    });
+  });
 }
 
 async function loadAnnotations(name: string, detailEl: HTMLElement): Promise<void> {
@@ -1494,6 +1728,7 @@ async function togglePin(name: string, node: CyCollection, btnEl: HTMLButtonElem
 
 function setupToolbar(): void {
   const searchInput = document.getElementById('graph-search') as HTMLInputElement;
+  const reactFiltersBtn = document.getElementById('graph-react-filters-toggle') as HTMLButtonElement;
   const analyzeBtn = document.getElementById('graph-analyze') as HTMLButtonElement;
   const refreshBtn = document.getElementById('graph-refresh') as HTMLButtonElement;
   const fitBtn = document.getElementById('graph-fit') as HTMLButtonElement;
@@ -1518,7 +1753,7 @@ function setupToolbar(): void {
     dropdown.innerHTML = results.map((result) => {
       const kindColor = result.type === 'file'
         ? 'var(--accent)'
-        : (KIND_COLORS[result.kind] ? KIND_COLORS[result.kind]!.border : '#565f89');
+        : (ROLE_STYLES[result.styleKey] ?? KIND_COLORS[result.styleKey])?.border ?? '#565f89';
       return `<div class="search-result" data-id="${escapeHtml(result.id)}" data-type="${result.type}">
         <div class="search-result-body">
           <span class="search-result-name">${escapeHtml(result.label)}</span>
@@ -1553,11 +1788,11 @@ function setupToolbar(): void {
   }
 
   function updateDropdownResults(): void {
-    // Rank symbols from the latest graph snapshot so new files appear after refresh.
-    const rankedSymbols = allSymbolNames.slice().sort((a, b) => compareGraphNodeIds(a, b, graphNodes));
+    // Candidates come from the latest snapshot, so new files appear after a
+    // refresh, and only include what the role filter lets through.
     const results = buildGraphSearchResults({
       query: searchInput.value,
-      symbolIds: rankedSymbols,
+      symbolIds: viewSymbolIds,
       nodes: graphNodes,
       fileIndex: fileToSymbolIds,
     });
@@ -1585,6 +1820,13 @@ function setupToolbar(): void {
     if (!searchInput.contains(e.target as Node) && !dropdown.contains(e.target as Node)) {
       dropdown.classList.add('hidden');
     }
+  });
+
+  reactFiltersBtn.addEventListener('click', toggleReactFilters);
+
+  document.getElementById('graph-react-filters')?.addEventListener('click', (e: Event) => {
+    const chip = (e.target as HTMLElement).closest<HTMLElement>('.graph-filter-chip');
+    if (chip?.dataset.role) toggleRoleFilter(chip.dataset.role);
   });
 
   fitBtn.addEventListener('click', () => {
@@ -1619,9 +1861,7 @@ function setupToolbar(): void {
 
   clearBtn.addEventListener('click', () => {
     if (!cy) return;
-    cy.elements().remove();
-    document.getElementById('symbol-detail')!.classList.add('hidden');
-    syncDetailPanelLayout();
+    clearCanvas();
     const cyEl = document.getElementById('cy');
     if (cyEl) showOnboardingHint(cyEl);
     refreshAnalysisGraphState();

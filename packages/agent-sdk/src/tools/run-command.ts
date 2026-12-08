@@ -143,6 +143,7 @@ export function createRunCommandTool(
 ): ToolDefinition {
   return {
     name: "run_command",
+    traits: { stateSensitive: true },
     description:
       "Run a shell command in the workspace and return stdout/stderr/exit code.",
     inputSchema: {

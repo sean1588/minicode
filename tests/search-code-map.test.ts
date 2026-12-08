@@ -11,6 +11,7 @@ import {
   summarizeDocComment,
 } from "../src/tools/search-code-map.js";
 import type { IndexedSymbol } from "../src/indexer/types.js";
+import { REACT_FIXTURE_ROOT } from "./test-utils.js";
 
 test("search_code_map finds symbols by substring", async () => {
   const root = path.resolve(import.meta.dirname, "..");
@@ -261,4 +262,18 @@ test("buildAmbiguityHint stays quiet when only methods accompany the noun (no st
   // common class-with-its-own-methods shape.
   const matches = [makeSymbol("class"), makeSymbol("method")];
   assert.equal(buildAmbiguityHint(matches), "");
+});
+
+test("search_code_map kind filter also matches roles", async () => {
+  const tool = createSearchCodeMapTool(await buildProjectIndex(REACT_FIXTURE_ROOT));
+
+  const hooks = await tool.execute({ pattern: "use", kind: "hook" });
+  assert.match(hooks, /- useFetch \(hook\)/);
+  assert.ok(!hooks.includes("(component)"), "only hooks are listed");
+
+  const components = await tool.execute({ pattern: "Card", kind: "Component" });
+  assert.match(components, /- UserCard \(component\)/);
+
+  const functions = await tool.execute({ pattern: "useFetch", kind: "function" });
+  assert.match(functions, /- useFetch \(hook\)/, "the syntactic kind still matches");
 });

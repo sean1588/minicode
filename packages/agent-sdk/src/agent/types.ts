@@ -127,11 +127,24 @@ export interface ToolSchema {
   input_schema: Record<string, unknown>;
 }
 
+/** What the agent loop and hosts need to know about a tool beyond its schema. */
+export interface ToolTraits {
+  /** Its `name` (or `symbol`, `query`) input names a symbol in the project index. */
+  symbolInput?: boolean;
+  /** Navigates code structure through the project index (graph-aware tools). */
+  structural?: boolean;
+  /** Its output reflects workspace state, so repeating it after a change isn't a loop. */
+  stateSensitive?: boolean;
+  /** Changes workspace files. */
+  mutating?: boolean;
+}
+
 export interface ToolDefinition {
   name: string;
   description: string;
   inputSchema: Record<string, unknown>;
   execute: (input: Record<string, unknown>) => Promise<string>;
+  traits?: ToolTraits;
 }
 
 export interface ModelResponse {

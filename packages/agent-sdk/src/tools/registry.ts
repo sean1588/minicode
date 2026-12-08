@@ -1,4 +1,4 @@
-import type { AgentConfig, ToolDefinition, ToolSchema } from "../agent/types.js";
+import type { AgentConfig, ToolDefinition, ToolSchema, ToolTraits } from "../agent/types.js";
 import type { EditFileHooks } from "./edit-file.js";
 import type { RunCommandHooks } from "./run-command.js";
 import type { WriteFileHooks } from "./write-file.js";
@@ -63,6 +63,11 @@ export class ToolRegistry {
 
   getDefinitions(): ToolDefinition[] {
     return [...this.toolsByName.values()];
+  }
+
+  /** The traits a tool declares; none for an unknown tool. */
+  getTraits(name: string): ToolTraits {
+    return this.toolsByName.get(name)?.traits ?? {};
   }
 
   async execute(name: string, input: unknown): Promise<string> {
