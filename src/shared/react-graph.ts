@@ -53,11 +53,88 @@ export function filterReactEdges<T extends GraphSelectionEdgeLike>(edges: readon
   return edges.filter((edge) => REACT_EDGE_KINDS.has(edge.kind));
 }
 
-/** The nodes React mode shows: those with a React role. */
+/** The nodes React mode shows: those with a React role, limited to `roles`. */
 export function selectReactNodes<N extends ReactGraphNodeLike>(
   nodes: ReadonlyMap<string, N>,
+  roles: ReadonlySet<string> = REACT_ROLES,
 ): Map<string, N> {
-  return new Map([...nodes].filter(([, node]) => isReactGraphNode(node)));
+  return new Map(
+    [...nodes].filter(([, node]) => isReactGraphNode(node) && roles.has(node.role!)),
+  );
+}
+
+/** The React view's role filters, in toolbar order. */
+export const REACT_ROLE_FILTERS: ReadonlyArray<{ role: string; label: string }> = [
+  { role: "component", label: "Components" },
+  { role: "hook", label: "Hooks" },
+  { role: "context", label: "Contexts" },
+];
+
+/** How many nodes have each React role; roles with none are absent. */
+export function countReactRoles(nodes: Iterable<ReactGraphNodeLike>): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const node of nodes) {
+    if (isReactGraphNode(node)) counts.set(node.role!, (counts.get(node.role!) ?? 0) + 1);
+  }
+  return counts;
+}
+
+/**
+ * Turn `role` on or off in the `active` filter, in place. Refuses to turn
+ * off the last role the project has (`available`), which would leave the
+ * view empty. Returns whether the filter changed.
+ */
+export function toggleReactRole(
+  active: Set<string>,
+  role: string,
+  available: ReadonlySet<string>,
+): boolean {
+  if (!active.has(role)) {
+    active.add(role);
+    return true;
+  }
+  const othersShown = [...active].some((other) => other !== role && available.has(other));
+  if (!othersShown) return false;
+  active.delete(role);
+  return true;
+}
+
+/** React roles among `ids` that the `active` filter hides. */
+export function rolesHiddenByFilter(
+  ids: readonly string[],
+  nodes: ReadonlyMap<string, ReactGraphNodeLike>,
+  active: ReadonlySet<string>,
+): string[] {
+  const hidden = new Set<string>();
+  for (const id of ids) {
+    const node = nodes.get(id);
+    if (isReactGraphNode(node) && !active.has(node!.role!)) hidden.add(node!.role!);
+  }
+  return [...hidden];
+}
+
+/**
+ * Nodes with one of `roles` linked by `edges` to a visible node: what turning
+ * those roles back on adds to the canvas (a component's hooks, a hook's
+ * context), so the filter puts back what it took away.
+ */
+export function findNeighborsWithRoles<T extends GraphSelectionEdgeLike>(
+  visibleIds: readonly string[],
+  edges: readonly T[],
+  nodes: ReadonlyMap<string, ReactGraphNodeLike>,
+  roles: ReadonlySet<string>,
+): string[] {
+  const visible = new Set(visibleIds);
+  const found = new Set<string>();
+  const consider = (id: string) => {
+    const role = nodes.get(id)?.role;
+    if (!visible.has(id) && role !== undefined && roles.has(role)) found.add(id);
+  };
+  for (const edge of edges) {
+    if (visible.has(edge.source)) consider(edge.target);
+    if (visible.has(edge.target)) consider(edge.source);
+  }
+  return [...found];
 }
 
 /**

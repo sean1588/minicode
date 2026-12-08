@@ -4,13 +4,17 @@ import { describe, it } from "node:test";
 import {
   buildReactSeedSelection,
   computeHierarchyLayout,
+  countReactRoles,
   defaultMaxPerRow,
+  findNeighborsWithRoles,
   findReactRootComponents,
   hasReactStructure,
   needsFullView,
   resolveHookChips,
+  rolesHiddenByFilter,
   selectReactEdges,
   selectReactNodes,
+  toggleReactRole,
 } from "../src/shared/react-graph.js";
 
 interface Edge { source: string; target: string; kind: string }
@@ -78,6 +82,44 @@ describe("react graph helpers", () => {
     const selected = selectReactEdges(edges, reactNodes);
     assert.ok(!selected.some((e) => e.target === "formatDate"), "renders edge to a plain function dropped");
     assert.equal(selected.length, 5);
+  });
+
+  it("filters React nodes, and the edges between them, by role", () => {
+    const componentsOnly = selectReactNodes(nodes, new Set(["component"]));
+    assert.deepEqual([...componentsOnly.keys()], ["App", "Layout", "Header", "Orphan"]);
+    const selected = selectReactEdges(edges, componentsOnly);
+    assert.ok(selected.every((e) => e.kind === "renders"), "uses and consumes edges go with their hooks");
+  });
+
+  it("counts React symbols per role", () => {
+    assert.deepEqual(
+      Object.fromEntries(countReactRoles(nodes.values())),
+      { component: 4, hook: 2, context: 1 },
+    );
+  });
+
+  it("toggles roles but never hides the last one the project has", () => {
+    const available = new Set(["component", "hook"]);
+    const active = new Set(["component", "hook", "context"]);
+    assert.equal(toggleReactRole(active, "hook", available), true);
+    assert.deepEqual([...active], ["component", "context"]);
+    assert.equal(toggleReactRole(active, "component", available), false, "context alone would show nothing");
+    assert.ok(active.has("component"));
+    assert.equal(toggleReactRole(active, "hook", available), true, "turning one back on always works");
+    assert.ok(active.has("hook"));
+  });
+
+  it("names the filtered-out roles of symbols being navigated to", () => {
+    const active = new Set(["component"]);
+    assert.deepEqual(rolesHiddenByFilter(["App", "useAuth", "useUnused", "formatDate"], nodes, active), ["hook"]);
+    assert.deepEqual(rolesHiddenByFilter(["App"], nodes, active), []);
+  });
+
+  it("finds the hidden role's symbols linked to what is on the canvas", () => {
+    const hooks = new Set(["hook"]);
+    assert.deepEqual(findNeighborsWithRoles(["Header"], edges, nodes, hooks), ["useAuth"]);
+    assert.deepEqual(findNeighborsWithRoles(["Header", "useAuth"], edges, nodes, hooks), [], "already shown");
+    assert.deepEqual(findNeighborsWithRoles(["App"], edges, nodes, hooks), [], "not linked");
   });
 
   it("links hook chips to the hook each name resolved to", () => {

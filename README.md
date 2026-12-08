@@ -153,7 +153,7 @@ References follow each file's imports, for every edge kind, not just React ones:
 - **Path aliases** (`@/components/Button`) are matched to a project file by path suffix.
 - **Sibling packages in a monorepo** (named in a `package.json`) are looked up by name.
 
-The code map labels symbols by role (`- Header (component)`), and `search_code_map` accepts a role as its `kind` filter. The web UI's graph pane gets a **React** toggle when the project has React symbols. It shows just the component hierarchy, laid out top-down, with hooks and contexts below the components that use them.
+The code map labels symbols by role (`- Header (component)`), and `search_code_map` accepts a role as its `kind` filter. The web UI's graph pane gets a **React** toggle when the project has React symbols. It shows just the component hierarchy, laid out top-down, with hooks and contexts below the components that use them. Chips next to it filter the view by role (components, hooks, contexts).
 
 `get_component_tree` is registered (for the agent and over MCP) when the startup index holds React symbols. A project that gains its first component mid-session gets the tool next session.
 

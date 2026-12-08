@@ -153,7 +153,7 @@ When the agent calls symbol-aware tools (`read_symbol`, `get_dependencies`, `fin
 - **Fit** — zoom to fit all nodes
 - **Re-layout** — re-run the force-directed layout
 - **Clear** — remove all nodes from the graph
-- **React** — shown when the project has React symbols. Switches to a view of just components, hooks and contexts, connected by `renders`/`uses`/`provides`/`consumes` edges and laid out top-down from the root components (capped at 150 nodes, with a notice; double-click to expand further). Search only offers what this view shows. Following a link to a plain symbol (a dependency, an analysis finding) switches back to the full graph.
+- **React** — shown when the project has React symbols. Switches to a view of just components, hooks and contexts, connected by `renders`/`uses`/`provides`/`consumes` edges and laid out top-down from the root components (capped at 150 nodes, with a notice; double-click to expand further). Chips next to the button (**Components**, **Hooks**, **Contexts**, with counts) filter the view by role; at least one stays on. Turning a role off removes its symbols from the canvas, turning it back on restores those linked to what's shown, and a capped overview is redrawn instead, so hiding hooks makes room for more components. Search only offers what this view shows; following a hook link while hooks are hidden turns them back on. Following a link to a plain symbol (a dependency, an analysis finding) switches back to the full graph.
 
 ### Layout Toggle
 
