@@ -42,30 +42,48 @@ async function collectSourceFiles(
   }
 }
 
-/** Names from the workspace's package.json files (the root's and any nested packages'). */
-async function collectWorkspacePackages(dir: string, names = new Set<string>()): Promise<Set<string>> {
+/** What the workspace's package.json files (the root's and any nested packages') declare. */
+export interface WorkspaceManifest {
+  /** The packages' own names. */
+  packages: Set<string>;
+  /** What they depend on: dependencies, devDependencies and peerDependencies. */
+  dependencies: Set<string>;
+}
+
+const DEPENDENCY_FIELDS = ["dependencies", "devDependencies", "peerDependencies"] as const;
+
+async function collectWorkspaceManifest(
+  dir: string,
+  manifest: WorkspaceManifest = { packages: new Set(), dependencies: new Set() },
+): Promise<WorkspaceManifest> {
   let entries;
   try {
     entries = await readdir(dir, { withFileTypes: true });
   } catch {
-    return names;
+    return manifest;
   }
   for (const entry of entries) {
     const fullPath = path.join(dir, entry.name);
     if (entry.isDirectory()) {
       if (!SKIP_DIRS.has(entry.name) && !entry.name.startsWith(".")) {
-        await collectWorkspacePackages(fullPath, names);
+        await collectWorkspaceManifest(fullPath, manifest);
       }
     } else if (entry.isFile() && entry.name === "package.json") {
       try {
-        const { name } = JSON.parse(await readFile(fullPath, "utf8")) as { name?: unknown };
-        if (typeof name === "string" && name.length > 0) names.add(name);
+        const json = JSON.parse(await readFile(fullPath, "utf8")) as Record<string, unknown>;
+        if (typeof json.name === "string" && json.name.length > 0) manifest.packages.add(json.name);
+        for (const field of DEPENDENCY_FIELDS) {
+          const deps = json[field];
+          if (deps && typeof deps === "object") {
+            for (const dep of Object.keys(deps)) manifest.dependencies.add(dep);
+          }
+        }
       } catch {
-        // Not valid JSON: no package name to record.
+        // Not valid JSON: nothing to record.
       }
     }
   }
-  return names;
+  return manifest;
 }
 
 /** Run every plugin's resolveDependencies over the whole project. */
@@ -159,13 +177,14 @@ export function createProjectIndex(
   plugins: LanguagePlugin[],
   projectFiles: Map<string, string>,
   workspaceRoot: string,
-  workspacePackages?: Set<string>,
+  workspaceManifest?: WorkspaceManifest,
 ): ProjectIndex {
   let adjacencyFrom = buildAdjacencyFrom(dependencyEdges);
   const root = path.resolve(workspaceRoot);
   // Read lazily (an index loaded from cache may never re-resolve edges) and
   // again on a full refresh, since package.json files can change.
-  let packages: Promise<Set<string>> | undefined = workspacePackages && Promise.resolve(workspacePackages);
+  let manifest: Promise<WorkspaceManifest> | undefined = workspaceManifest && Promise.resolve(workspaceManifest);
+  const getManifest = (): Promise<WorkspaceManifest> => (manifest ??= collectWorkspaceManifest(root));
 
   function rebuildSymbolsMap(): void {
     const normalizedSymbols = normalizeIndexedSymbols(files);
@@ -176,12 +195,11 @@ export function createProjectIndex(
   }
 
   async function rebuildDependencyEdges(): Promise<void> {
-    packages ??= collectWorkspacePackages(root);
     const collected = await resolveAllDependencies(
       plugins,
       [...symbols.values()],
       projectFiles,
-      { workspacePackages: await packages },
+      { workspacePackages: (await getManifest()).packages },
     );
     dependencyEdges.splice(0, dependencyEdges.length, ...collected);
     adjacencyFrom = buildAdjacencyFrom(dependencyEdges);
@@ -194,7 +212,8 @@ export function createProjectIndex(
 
     files.clear();
     projectFiles.clear();
-    packages = undefined;
+    manifest = undefined;
+    const indexContext = { dependencies: (await getManifest()).dependencies };
 
     for (const relPath of sourceFiles) {
       const plugin = getPluginForFile(relPath, plugins);
@@ -209,7 +228,7 @@ export function createProjectIndex(
       }
 
       projectFiles.set(relPath, content);
-      const extracted = await plugin.indexFile(relPath, content);
+      const extracted = await plugin.indexFile(relPath, content, indexContext);
       files.set(relPath, extracted);
     }
 
@@ -394,7 +413,9 @@ export function createProjectIndex(
       files.delete(relPath);
 
       projectFiles.set(relPath, content);
-      const extracted = await plugin.indexFile(relPath, content);
+      const extracted = await plugin.indexFile(relPath, content, {
+        dependencies: (await getManifest()).dependencies,
+      });
       files.set(relPath, extracted);
       rebuildSymbolsMap();
       await rebuildDependencyEdges();
@@ -416,6 +437,8 @@ export async function buildProjectIndex(
 
   const sourceFiles: string[] = [];
   await collectSourceFiles(root, root, sourceFiles, validExtensions);
+  const manifest = await collectWorkspaceManifest(root);
+  const indexContext = { dependencies: manifest.dependencies };
 
   const symbols = new Map<string, IndexedSymbol>();
   const files = new Map<string, IndexedSymbol[]>();
@@ -434,7 +457,7 @@ export async function buildProjectIndex(
     }
 
     projectFiles.set(relPath, content);
-    const extracted = await plugin.indexFile(relPath, content);
+    const extracted = await plugin.indexFile(relPath, content, indexContext);
     files.set(relPath, extracted);
   }
 
@@ -444,12 +467,11 @@ export async function buildProjectIndex(
     symbols.set(qualifiedName, symbol);
   }
 
-  const workspacePackages = await collectWorkspacePackages(root);
   const dependencyEdges = await resolveAllDependencies(
     plugins,
     [...symbols.values()],
     projectFiles,
-    { workspacePackages },
+    { workspacePackages: manifest.packages },
   );
 
   return createProjectIndex(
@@ -459,6 +481,6 @@ export async function buildProjectIndex(
     plugins,
     projectFiles,
     root,
-    workspacePackages,
+    manifest,
   );
 }

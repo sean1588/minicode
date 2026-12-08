@@ -213,3 +213,30 @@ test("graph-aware tools declare the structural trait", async () => {
   assert.equal(registry.getTraits("edit_file").mutating, true);
   assert.equal(registry.getTraits("read_file").stateSensitive, true);
 });
+
+test("routes head the overview and trees; stores list their readers", async (t) => {
+  const root = await writeTempProject(t, {
+    "package.json": JSON.stringify({ dependencies: { next: "15.0.0", react: "19.0.0", zustand: "5.0.0" } }),
+    "app/layout.tsx": `export default function RootLayout({ children }) { return <html>{children}</html>; }`,
+    "app/page.tsx": `export default function Home() { return <main />; }`,
+    "app/users/page.tsx": `import { Counter } from "../Counter";\nexport default function Users() { return <Counter />; }`,
+    "app/Counter.tsx": `"use client";
+import { useCartStore } from "./store";
+export function Counter() { const items = useCartStore((s) => s.items); return <b>{items}</b>; }
+`,
+    "app/store.ts": `import { create } from "zustand";\nexport const useCartStore = create(() => ({ items: 0 }));\n`,
+  });
+  const tool = await toolFor(root);
+
+  const overview = await tool.execute({});
+  assert.match(overview, /^# React overview: 2 routes, 4 components, 0 hooks, 0 contexts, 1 stores/);
+  assert.match(overview, /Root routes and components .*\n- route \/ \(app\/page\.tsx:1\) — renders 3/);
+  assert.match(overview, /Stores:\n- useCartStore \(app\/store\.ts:2\) — read by 1/);
+
+  const tree = await tool.execute({ name: "/" });
+  assert.match(tree, /^# Route tree of \/ \(depth 3\)/);
+  assert.match(tree, /\n {2}- route \/users \(app\/users\/page\.tsx:2\)\n {4}- Users .*\n {6}- Counter \[client\] \(app\/Counter\.tsx:3\) — consumes: useCartStore\n/);
+  assert.match(tree, /\n {2}- RootLayout /);
+
+  assert.match(await tool.execute({ name: "useCartStore" }), /^# Store useCartStore .*\n.*\nRead by: Counter/);
+});

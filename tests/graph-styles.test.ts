@@ -103,7 +103,7 @@ describe('role styles', () => {
   const indexOf = (selector: string) => styles.findIndex((s) => s.selector === selector);
 
   it('styles each React role with a distinct shape and color', () => {
-    const roles = ['component', 'hook', 'context'];
+    const roles = ['route', 'component', 'hook', 'context', 'store'];
     const entries = roles.map((role) => {
       const entry = styles.find((s) => s.selector === `node.role-${role}`);
       assert.ok(entry, `style for node.role-${role} should exist`);

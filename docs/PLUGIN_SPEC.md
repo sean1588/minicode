@@ -36,6 +36,7 @@ interface LanguagePlugin {
   indexFile(
     filePath: string,
     content: string,
+    context?: IndexFileContext,
   ): IndexedSymbol[] | Promise<IndexedSymbol[]>;
 
   /** Optional: resolve dependency edges between symbols (for find_references, get_dependencies). May be sync or async. */
@@ -60,9 +61,11 @@ canIndex(filePath: string): boolean {
 }
 ```
 
-### `indexFile(filePath: string, content: string): IndexedSymbol[]`
+### `indexFile(filePath: string, content: string, context?: IndexFileContext): IndexedSymbol[]`
 
 Parse the file content and return an array of extracted symbols. This is the core method. See [IndexedSymbol](#indexedsymbol) below for the required shape.
+
+The optional `context.dependencies` holds the packages the workspace depends on (`dependencies`, `devDependencies` and `peerDependencies` of its `package.json` files). A plugin can use it to apply a framework's file conventions only where the framework is used: the TypeScript plugin treats `pages/**` as Next.js routes only when the project depends on `next`.
 
 ### `resolveDependencies?` (optional)
 
@@ -109,7 +112,7 @@ interface IndexedSymbol {
   docComment?: string;
 
   /**
-   * Optional: framework role, e.g. "component", "hook" or "context" for
+   * Optional: framework role, e.g. "component", "hook", "context", "route" or "store" for
    * React. Shown in place of `kind` in agent output (code map, search
    * results) and used by the web UI's React view.
    */
@@ -117,6 +120,9 @@ interface IndexedSymbol {
 
   /** Optional: named framework APIs the symbol uses (e.g. the hooks a React component calls) */
   uses?: string[];
+
+  /** Optional: a directive that changes where the symbol runs, as written (React: "use client", "use server") */
+  directive?: string;
 }
 ```
 

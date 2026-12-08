@@ -63,7 +63,8 @@ describe("react graph helpers", () => {
 
   it("counts any React role as React structure, and nothing else", () => {
     assert.equal(hasReactStructure([{ role: "hook" }, {}]), true, "a hooks-only library");
-    assert.equal(hasReactStructure([{ role: "route" }, {}]), false, "another framework's role");
+    assert.equal(hasReactStructure([{ role: "route" }, {}]), true, "routes count too");
+    assert.equal(hasReactStructure([{ role: "migration" }, {}]), false, "another framework's role");
     assert.equal(hasReactStructure([{}]), false);
   });
 
@@ -82,6 +83,26 @@ describe("react graph helpers", () => {
     const selected = selectReactEdges(edges, reactNodes);
     assert.ok(!selected.some((e) => e.target === "formatDate"), "renders edge to a plain function dropped");
     assert.equal(selected.length, 5);
+  });
+
+  it("lets a route table no component renders head the hierarchy", () => {
+    const routed = new Map<string, { role?: string }>([
+      ["/", { role: "route" }],
+      ["/users", { role: "route" }],
+      ["Home", { role: "component" }],
+      ["Users", { role: "component" }],
+      ["useCart", { role: "store" }],
+    ]);
+    const routeEdges: Edge[] = [
+      { source: "/", target: "Home", kind: "renders" },
+      { source: "/", target: "/users", kind: "renders" },
+      { source: "/users", target: "Users", kind: "renders" },
+      { source: "Users", target: "useCart", kind: "consumes" },
+    ];
+    assert.deepEqual(findReactRootComponents(routed, routeEdges), ["/"]);
+    const seeded = buildReactSeedSelection({ nodes: routed, edges: routeEdges, maxNodes: 10 });
+    assert.equal(seeded.nodeIds[0], "/");
+    assert.ok(seeded.nodeIds.includes("useCart"), "stores come along with their readers");
   });
 
   it("filters React nodes, and the edges between them, by role", () => {
@@ -120,6 +141,13 @@ describe("react graph helpers", () => {
     assert.deepEqual(findNeighborsWithRoles(["Header"], edges, nodes, hooks), ["useAuth"]);
     assert.deepEqual(findNeighborsWithRoles(["Header", "useAuth"], edges, nodes, hooks), [], "already shown");
     assert.deepEqual(findNeighborsWithRoles(["App"], edges, nodes, hooks), [], "not linked");
+  });
+
+  it("leaves stores called like hooks out of the hook chips", () => {
+    const chips = resolveHookChips("Cart", ["useState", "useCartStore"], [
+      { source: "Cart", target: "useCartStore", kind: "consumes" },
+    ], new Map([["useCartStore", { symbolName: "useCartStore", role: "store" }]]));
+    assert.deepEqual(chips, [{ name: "useState" }]);
   });
 
   it("links hook chips to the hook each name resolved to", () => {

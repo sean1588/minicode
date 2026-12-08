@@ -125,7 +125,7 @@ The right pane of the web UI shows an interactive dependency graph powered by Cy
 
 Clicking a node opens a resizable detail panel on the right showing:
 
-1. **Symbol name and kind badge** (function, class, interface, type, variable, method; or the role: component, hook, context)
+1. **Symbol name and kind badge** (function, class, interface, type, variable, method; or the role: route, component, hook, context, store, prefixed `client` under `use client`; `server action` under `use server`)
    - React components and hooks also list **Hooks used**; hooks defined in the project are links
 2. **File path and line number**
 3. **Action buttons** — Pin to focus, Explain (see Phase 4)
@@ -153,7 +153,7 @@ When the agent calls symbol-aware tools (`read_symbol`, `get_dependencies`, `fin
 - **Fit** — zoom to fit all nodes
 - **Re-layout** — re-run the force-directed layout
 - **Clear** — remove all nodes from the graph
-- **React** — shown when the project has React symbols. Switches to a view of just components, hooks and contexts, connected by `renders`/`uses`/`provides`/`consumes` edges and laid out top-down from the root components (capped at 150 nodes, with a notice; double-click to expand further). Chips next to the button (**Components**, **Hooks**, **Contexts**, with counts) filter the view by role; at least one stays on. Turning a role off removes its symbols from the canvas, turning it back on restores those linked to what's shown, and a capped overview is redrawn instead, so hiding hooks makes room for more components. Search only offers what this view shows; following a hook link while hooks are hidden turns them back on. Following a link to a plain symbol (a dependency, an analysis finding) switches back to the full graph.
+- **React** — shown when the project has React symbols. Switches to a view of just components, hooks and contexts, connected by `renders`/`uses`/`provides`/`consumes` edges and laid out top-down from the root components (capped at 150 nodes, with a notice; double-click to expand further). Chips next to the button (**Routes**, **Components**, **Hooks**, **Contexts**, **Stores**, with counts, for the roles the project has) filter the view by role; at least one stays on. Turning a role off removes its symbols from the canvas, turning it back on restores those linked to what's shown, and a capped overview is redrawn instead, so hiding hooks makes room for more components. Search only offers what this view shows; following a hook link while hooks are hidden turns them back on. Following a link to a plain symbol (a dependency, an analysis finding) switches back to the full graph.
 
 ### Layout Toggle
 

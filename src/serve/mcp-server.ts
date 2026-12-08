@@ -217,7 +217,7 @@ export function createMcpServer(bridge: AgentBridge, emit: (msg: ServerMessage) 
     "Search the project's AST-indexed symbols by name or substring. Returns matching function, class, interface, and type definitions with their file locations and signatures. PREFERRED over generic file search when looking for code symbols.",
     {
       query: z.string().describe("Search query — matches against symbol names"),
-      kind: z.string().optional().describe("Filter by kind (function, class, interface, type, variable, method) or role (component, hook, context)"),
+      kind: z.string().optional().describe("Filter by kind (function, class, interface, type, variable, method) or role (route, component, hook, context, store)"),
     },
     async ({ query, kind }) => {
       return wrapToolCall("search_code_map", { query, kind }, async () => {

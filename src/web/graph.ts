@@ -43,6 +43,7 @@ import {
 import {
   compareGraphNodeIds,
   getGraphNodeKindLabel,
+  getGraphNodeStyleKey,
   getGraphNodeLabel,
   resolveGraphNodeIds,
 } from '../shared/graph-symbols.ts';
@@ -99,10 +100,12 @@ interface GraphNode {
   exported?: boolean;
   startLine?: number;
   endLine?: number;
-  /** Framework role, e.g. React component, hook, or context. */
+  /** Framework role, e.g. React route, component, hook, context, or store. */
   role?: string;
   /** Framework APIs used, e.g. the hooks a React component calls. */
   uses?: string[];
+  /** `use client` or `use server`, when the symbol is under one. */
+  directive?: string;
 }
 
 interface GraphEdge {
@@ -224,7 +227,7 @@ const VIEW_MODES: Record<GraphViewMode, GraphViewModeSpec> = {
     },
     seed: (view) => seedReactHierarchy(view),
     layoutOptions: (cyInst) => buildReactLayoutOptions(cyInst),
-    searchPlaceholder: 'Search components, hooks, contexts or files...',
+    searchPlaceholder: 'Search routes, components, hooks, contexts, stores or files...',
   },
 };
 
@@ -959,10 +962,13 @@ function addNodeToGraph(id: string): void {
       endLine: nodeData.endLine,
       role,
       uses: nodeData.uses || [],
+      directive: nodeData.directive || '',
     },
     classes: [
       kind,
       role ? `role-${role}` : '',
+      // `use client` / `use server` borders (see buildStylesheet).
+      nodeData.directive ? `directive-${nodeData.directive.replace(/^use /, '')}` : '',
       pinnedNames.has(id) ? 'pinned' : '',
     ].filter(Boolean).join(' '),
   });
@@ -1516,11 +1522,14 @@ async function showDetail(node: CyCollection, detailEl: HTMLElement): Promise<vo
     startLine: node.data('startLine') as number | undefined,
     role: (node.data('role') as string | undefined) || '',
     uses: (node.data('uses') as string[] | undefined) || [],
+    directive: (node.data('directive') as string | undefined) || '',
   };
   const isPinned = pinnedNames.has(data.qualifiedName);
-  // React role (component/hook/context) is more telling than the syntactic kind.
+  // React role (component/hook/context/route/store) is more telling than the
+  // syntactic kind; a directive qualifies it ("client component").
   const kind = getGraphNodeKindLabel(data);
-  const kindColor = ROLE_STYLES[kind]?.border ?? KIND_COLORS[kind]?.border ?? '#565f89';
+  const styleKey = getGraphNodeStyleKey(data);
+  const kindColor = ROLE_STYLES[styleKey]?.border ?? KIND_COLORS[styleKey]?.border ?? '#565f89';
 
   let html = `
     <div class="detail-header">
@@ -1540,10 +1549,11 @@ async function showDetail(node: CyCollection, detailEl: HTMLElement): Promise<vo
   html += `<button class="detail-explain-btn header-btn" data-name="${escapeHtml(data.qualifiedName)}">Explain</button>`;
   html += `</div>`;
 
-  if (data.uses.length > 0) {
-    // Hooks defined in the project are clickable; external ones (useState, …) are plain chips.
+  // Hooks defined in the project are clickable; external ones (useState, …) are plain chips.
+  const hookChips = resolveHookChips(data.qualifiedName, data.uses, graphEdges, graphNodes);
+  if (hookChips.length > 0) {
     const hookColor = ROLE_STYLES.hook?.border ?? '#565f89';
-    const chips = resolveHookChips(data.qualifiedName, data.uses, graphEdges, graphNodes).map((chip) => chip.target
+    const chips = hookChips.map((chip) => chip.target
       ? `<a class="detail-link detail-hook-chip project-hook" style="color:${hookColor};border-color:${hookColor}66" data-target="${escapeHtml(chip.target)}">${escapeHtml(chip.name)}</a>`
       : `<span class="detail-hook-chip">${escapeHtml(chip.name)}</span>`,
     ).join('');
@@ -1851,7 +1861,7 @@ function setupToolbar(): void {
     dropdown.innerHTML = results.map((result) => {
       const kindColor = result.type === 'file'
         ? 'var(--accent)'
-        : (ROLE_STYLES[result.kind] ?? KIND_COLORS[result.kind])?.border ?? '#565f89';
+        : (ROLE_STYLES[result.styleKey] ?? KIND_COLORS[result.styleKey])?.border ?? '#565f89';
       return `<div class="search-result" data-id="${escapeHtml(result.id)}" data-type="${result.type}">
         <div class="search-result-body">
           <span class="search-result-name">${escapeHtml(result.label)}</span>

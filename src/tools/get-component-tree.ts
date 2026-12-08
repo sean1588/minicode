@@ -52,20 +52,32 @@ function listNames(projectIndex: ProjectIndex, ids: string[]): string {
   return ids.map((id) => nameOf(projectIndex, id)).join(", ");
 }
 
-/** One-line summary of what a component uses: hooks, provided and consumed contexts. */
+/**
+ * One-line summary of what a component uses: hooks, provided contexts, and
+ * consumed contexts and stores. A store called like a hook (Zustand's
+ * `useBearStore()`) is listed once, as consumed.
+ */
 function describeUsage(
   projectIndex: ProjectIndex,
   index: ReactEdgeIndex,
   symbol: IndexedSymbol,
 ): string {
   const parts: string[] = [];
-  const hooks = symbol.uses ?? [];
+  const consumes = targetsOf(index, symbol.qualifiedName, "consumes");
+  const consumedNames = new Set(consumes.map((id) => projectIndex.symbols.get(id)?.name ?? id));
+  const hooks = (symbol.uses ?? []).filter((hook) => !consumedNames.has(hook));
   if (hooks.length > 0) parts.push(`hooks: ${hooks.join(", ")}`);
   const provides = targetsOf(index, symbol.qualifiedName, "provides");
   if (provides.length > 0) parts.push(`provides: ${listNames(projectIndex, provides)}`);
-  const consumes = targetsOf(index, symbol.qualifiedName, "consumes");
   if (consumes.length > 0) parts.push(`consumes: ${listNames(projectIndex, consumes)}`);
   return parts.length > 0 ? ` — ${parts.join(" · ")}` : "";
+}
+
+/** `route /users`, `Header`, `Counter [client]`: a tree line's name. */
+function treeName(symbol: IndexedSymbol): string {
+  const role = symbol.role && symbol.role !== "component" ? `${symbol.role} ` : "";
+  const directive = symbol.directive === "use client" ? " [client]" : "";
+  return `${role}${getSymbolBaseName(symbol)}${directive}`;
 }
 
 function formatComponentTree(
@@ -93,7 +105,7 @@ function formatComponentTree(
       lines.push(`${indent}- ${id}`);
       return;
     }
-    const label = `${indent}- ${getSymbolBaseName(symbol)} (${location(symbol)})`;
+    const label = `${indent}- ${treeName(symbol)} (${location(symbol)})`;
     if (ancestors.has(id)) {
       lines.push(`${label} [recursive]`);
       return;
@@ -121,7 +133,7 @@ function formatComponentTree(
 
   const renderedBy = sourcesOf(index, root.qualifiedName, "renders");
   const header = [
-    `# Component tree of ${getSymbolDisplayName(root)} (depth ${depth})`,
+    `# ${root.role === "route" ? "Route" : "Component"} tree of ${getSymbolDisplayName(root)} (depth ${depth})`,
     renderedBy.length > 0
       ? `Rendered by: ${listNames(projectIndex, renderedBy)}`
       : "Rendered by: (none found — a root component or rendered dynamically)",
@@ -145,6 +157,19 @@ function formatHook(
     `Calls hooks: ${hook.uses?.join(", ") || "(none)"}`,
     `Consumes contexts: ${consumes.length > 0 ? listNames(projectIndex, consumes) : "(none)"}`,
     `Used by: ${usedBy.length > 0 ? listNames(projectIndex, usedBy) : "(no callers found in the project)"}`,
+  ].join("\n");
+}
+
+function formatStore(
+  projectIndex: ProjectIndex,
+  index: ReactEdgeIndex,
+  store: IndexedSymbol,
+): string {
+  const readers = sourcesOf(index, store.qualifiedName, "consumes");
+  return [
+    `# Store ${getSymbolDisplayName(store)} (${location(store)})`,
+    store.signature,
+    `Read by: ${readers.length > 0 ? listNames(projectIndex, readers) : "(no readers found)"}`,
   ].join("\n");
 }
 
@@ -177,41 +202,55 @@ function formatOverview(projectIndex: ProjectIndex, index: ReactEdgeIndex): stri
     const list = byRole.get(symbol.role);
     if (list) list.push(symbol); else byRole.set(symbol.role, [symbol]);
   }
+  const routes = byRole.get("route") ?? [];
   const components = byRole.get("component") ?? [];
   const hooks = byRole.get("hook") ?? [];
   const contexts = byRole.get("context") ?? [];
-  const heading = `# React overview: ${components.length} components, ${hooks.length} hooks, ${contexts.length} contexts`;
+  const stores = byRole.get("store") ?? [];
+  const counts = [
+    ...(routes.length > 0 ? [`${routes.length} routes`] : []),
+    `${components.length} components`,
+    `${hooks.length} hooks`,
+    `${contexts.length} contexts`,
+    ...(stores.length > 0 ? [`${stores.length} stores`] : []),
+  ];
+  const heading = `# React overview: ${counts.join(", ")}`;
+  const storeLines = stores.length > 0
+    ? ["", "Stores:", ...listSymbols(stores, (store) => ` — read by ${sourcesOf(index, store.qualifiedName, "consumes").length}`)]
+    : [];
 
-  if (components.length === 0) {
-    if (hooks.length === 0 && contexts.length === 0) {
+  if (components.length === 0 && routes.length === 0) {
+    if (hooks.length === 0 && contexts.length === 0 && stores.length === 0) {
       return "No React components, hooks, or contexts found in the project index.";
     }
     return [
       heading,
       ...(contexts.length > 0 ? ["", "Contexts:", ...listSymbols(contexts)] : []),
       ...(hooks.length > 0 ? ["", "Hooks:", ...listSymbols(hooks)] : []),
+      ...storeLines,
       "",
-      "Call get_component_tree with a hook or context name to see who uses it.",
+      "Call get_component_tree with a hook, context or store name to see who uses it.",
     ].join("\n");
   }
 
   const roots = findRootComponents(
-    components.map((symbol) => symbol.qualifiedName),
+    [...routes, ...components].map((symbol) => symbol.qualifiedName),
     (id) => targetsOf(index, id, "renders"),
   )
     .map((id) => projectIndex.symbols.get(id))
     .filter((symbol): symbol is IndexedSymbol => symbol !== undefined);
-  const lines = listSymbols(
-    roots,
-    (symbol) => ` — renders ${targetsOf(index, symbol.qualifiedName, "renders").length}`,
+  const lines = roots.slice(0, MAX_LISTED).map((symbol) =>
+    `- ${symbol.role === "route" ? "route " : ""}${getSymbolDisplayName(symbol)} (${location(symbol)}) — renders ${targetsOf(index, symbol.qualifiedName, "renders").length}`,
   );
+  if (roots.length > MAX_LISTED) lines.push(`… and ${roots.length - MAX_LISTED} more`);
   return [
     heading,
     "",
-    "Root components (not rendered by any other component in the project; one per render cycle):",
+    `Root ${routes.length > 0 ? "routes and components" : "components"} (not rendered by any other in the project; one per render cycle):`,
     ...lines,
+    ...storeLines,
     "",
-    "Call get_component_tree with a component name to see its render tree.",
+    `Call get_component_tree with a ${routes.length > 0 ? "route path or " : ""}component name to see its render tree.`,
   ].join("\n");
 }
 
@@ -222,14 +261,14 @@ export function createGetComponentTreeTool(
     name: "get_component_tree",
     traits: { symbolInput: true, structural: true, stateSensitive: true },
     description:
-      "React structure: for a component, its render tree (which components it renders, recursively) with the hooks and contexts each one uses. For a hook, which components use it; for a context, who provides and consumes it. Omit name for an overview of root components. Prefer over reading component files one by one.",
+      "React structure: for a component or route (by path, e.g. '/users/:id'), its render tree (which routes and components it renders, recursively) with the hooks, contexts and stores each one uses. For a hook, which components use it; for a context, who provides and consumes it; for a store, who reads it. Omit name for an overview of root routes and components. Prefer over reading component files one by one.",
     inputSchema: {
       type: "object",
       properties: {
         name: {
           type: "string",
           description:
-            "Component, hook, or context name. Omit to list root components.",
+            "Component, route path, hook, context, or store name. Omit for an overview.",
         },
         depth: {
           type: "number",
@@ -259,13 +298,16 @@ export function createGetComponentTreeTool(
 
       switch (symbol.role) {
         case "component":
+        case "route":
           return formatComponentTree(projectIndex, index, symbol, depth);
+        case "store":
+          return formatStore(projectIndex, index, symbol);
         case "hook":
           return formatHook(projectIndex, index, symbol);
         case "context":
           return formatContext(projectIndex, index, symbol);
         default:
-          return `"${getSymbolDisplayName(symbol)}" (${getSymbolKindLabel(symbol)}) is not a React component, hook, or context. Use get_dependencies or find_references instead.`;
+          return `"${getSymbolDisplayName(symbol)}" (${getSymbolKindLabel(symbol)}) is not a React component, route, hook, context, or store. Use get_dependencies or find_references instead.`;
       }
     },
   };

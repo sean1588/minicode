@@ -12,7 +12,10 @@ export const REACT_EDGE_KINDS: ReadonlySet<string> = new Set([
 ]);
 
 /** The roles the indexer gives React symbols. */
-export const REACT_ROLES: ReadonlySet<string> = new Set(["component", "hook", "context"]);
+export const REACT_ROLES: ReadonlySet<string> = new Set(["route", "component", "hook", "context", "store"]);
+
+/** Roles that render things, so can head a hierarchy: routes and components. */
+const RENDERING_ROLES: ReadonlySet<string> = new Set(["route", "component"]);
 
 export interface ReactGraphNodeLike {
   /** The symbol's own name (`useAuth`), not its disambiguated display name. */
@@ -65,9 +68,11 @@ export function selectReactNodes<N extends ReactGraphNodeLike>(
 
 /** The React view's role filters, in toolbar order. */
 export const REACT_ROLE_FILTERS: ReadonlyArray<{ role: string; label: string }> = [
+  { role: "route", label: "Routes" },
   { role: "component", label: "Components" },
   { role: "hook", label: "Hooks" },
   { role: "context", label: "Contexts" },
+  { role: "store", label: "Stores" },
 ];
 
 /** How many nodes have each React role; roles with none are absent. */
@@ -162,7 +167,9 @@ export interface HookChip {
  * indexer resolved the call to (the symbol's `uses` edge), so a project with
  * two `useAuth` hooks links to the one actually called. The indexer records
  * an aliased hook (`useAuth as useSession`) under its exported name, so it
- * matches its target too. React's own hooks stay plain.
+ * matches its target too. React's own hooks stay plain. A store called like
+ * a hook (Zustand's `useCartStore()`) is a store the symbol reads, not a
+ * hook, so it gets no chip.
  */
 export function resolveHookChips<T extends GraphSelectionEdgeLike>(
   nodeId: string,
@@ -171,12 +178,17 @@ export function resolveHookChips<T extends GraphSelectionEdgeLike>(
   nodes: ReadonlyMap<string, ReactGraphNodeLike>,
 ): HookChip[] {
   const targets = new Map<string, string>();
+  const stores = new Set<string>();
   for (const edge of edges) {
+    if (edge.source === nodeId && edge.kind === "consumes") {
+      const target = nodes.get(edge.target);
+      if (target?.role === "store" && target.symbolName) stores.add(target.symbolName);
+    }
     if (edge.source !== nodeId || edge.kind !== "uses") continue;
     const name = nodes.get(edge.target)?.symbolName;
     if (name && !targets.has(name)) targets.set(name, edge.target);
   }
-  return uses.map((name) => {
+  return uses.filter((name) => !stores.has(name)).map((name) => {
     const target = targets.get(name);
     return target ? { name, target } : { name };
   });
@@ -226,8 +238,9 @@ export function findRootComponents(
 }
 
 /**
- * findRootComponents over graph nodes and `{source, target, kind}` edges.
- * Renders from non-components (a `renderRow` helper) don't count.
+ * findRootComponents over graph nodes and `{source, target, kind}` edges,
+ * for routes and components: a route table no component renders heads the
+ * hierarchy. Renders from other symbols (a `renderRow` helper) don't count.
  */
 export function findReactRootComponents<T extends GraphSelectionEdgeLike>(
   nodes: ReadonlyMap<string, ReactGraphNodeLike>,
@@ -239,8 +252,10 @@ export function findReactRootComponents<T extends GraphSelectionEdgeLike>(
     const list = renders.get(edge.source);
     if (list) list.push(edge.target); else renders.set(edge.source, [edge.target]);
   }
-  const components = [...nodes].filter(([, node]) => node.role === "component").map(([id]) => id);
-  return findRootComponents(components, (id) => renders.get(id) ?? []);
+  const renderers = [...nodes]
+    .filter(([, node]) => node.role !== undefined && RENDERING_ROLES.has(node.role))
+    .map(([id]) => id);
+  return findRootComponents(renderers, (id) => renders.get(id) ?? []);
 }
 
 export interface ReactSeedSelection<T> {

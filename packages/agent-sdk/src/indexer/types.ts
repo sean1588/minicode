@@ -12,10 +12,11 @@ export type SymbolKind =
 /**
  * A framework-level role a language plugin may assign on top of the
  * syntactic `kind`. Plugins define their own vocabulary; the built-in
- * TypeScript plugin emits `component`, `hook` and `context` for React code.
+ * TypeScript plugin emits `component`, `hook`, `context`, `route` and `store`
+ * for React code.
  * Consumers treat unknown roles as display labels.
  */
-export type SymbolRole = "component" | "hook" | "context" | (string & {});
+export type SymbolRole = "component" | "hook" | "context" | "route" | "store" | (string & {});
 
 /**
  * A single symbol extracted from source code (function, class, interface, etc.).
@@ -46,6 +47,12 @@ export interface IndexedSymbol {
    * `useAuth`, ...). Project-defined targets are also linked by `uses` edges.
    */
   uses?: string[];
+  /**
+   * A directive that changes where the symbol runs, as written in the source
+   * (React: `use client` for client components, `use server` for server
+   * actions). Shown beside the role (e.g. `- Button (client component)`).
+   */
+  directive?: string;
 }
 
 /**
@@ -85,6 +92,16 @@ export interface DependencyResolutionContext {
   workspacePackages: ReadonlySet<string>;
 }
 
+/** What the host knows about the workspace, passed to `indexFile`. */
+export interface IndexFileContext {
+  /**
+   * Packages the workspace depends on, from its package.json files
+   * (dependencies, devDependencies, peerDependencies). Lets a plugin apply a
+   * framework's file conventions (Next.js `pages/`) only where it is used.
+   */
+  dependencies?: ReadonlySet<string>;
+}
+
 /**
  * Contract for language-specific indexer plugins.
  *
@@ -100,6 +117,7 @@ export interface LanguagePlugin {
   indexFile(
     filePath: string,
     content: string,
+    context?: IndexFileContext,
   ): IndexedSymbol[] | Promise<IndexedSymbol[]>;
   resolveDependencies?(
     symbols: IndexedSymbol[],

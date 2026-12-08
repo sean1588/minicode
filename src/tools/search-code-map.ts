@@ -117,7 +117,7 @@ export function createSearchCodeMapTool(
         kind: {
           type: "string",
           description:
-            "Optional filter by symbol kind (function, class, interface, type, variable, method) or role (component, hook, context).",
+            "Optional filter by symbol kind (function, class, interface, type, variable, method) or role (route, component, hook, context, store).",
         },
         limit: {
           type: "number",

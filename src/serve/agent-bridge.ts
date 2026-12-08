@@ -708,6 +708,7 @@ export class AgentBridge {
       signature: string;
       exported: boolean;
       role?: string;
+      directive?: string;
     }> = [];
     for (const sym of this.projectIndex.symbols.values()) {
       symbols.push({
@@ -720,6 +721,7 @@ export class AgentBridge {
         signature: sym.signature,
         exported: sym.exported,
         ...(sym.role && { role: sym.role }),
+        ...(sym.directive && { directive: sym.directive }),
       });
     }
     return symbols;
@@ -792,6 +794,8 @@ export class AgentBridge {
       role?: string;
       /** Framework APIs the symbol uses, e.g. the hooks a React component calls. */
       uses?: string[];
+      /** `use client` or `use server`, when the symbol is under one. */
+      directive?: string;
     }> = [];
     for (const sym of this.projectIndex.symbols.values()) {
       nodes.push({
@@ -803,6 +807,7 @@ export class AgentBridge {
         exported: sym.exported,
         ...(sym.role && { role: sym.role }),
         ...(sym.uses && { uses: sym.uses }),
+        ...(sym.directive && { directive: sym.directive }),
       });
     }
     const edges = this.projectIndex.dependencyEdges.map((e) => ({

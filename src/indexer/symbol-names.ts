@@ -1,12 +1,14 @@
+import { formatKindLabel, type KindLabelSource } from "../shared/graph-symbols.js";
 import type { IndexedSymbol } from "./types.js";
 
 /**
  * Kind label for agent-facing output: the symbol's framework role (e.g. a
- * React `component`, `hook` or `context`) when it has one, otherwise its
- * syntactic kind.
+ * React `component`, `hook`, `context`, `route` or `store`) when it has one,
+ * otherwise its syntactic kind; `client component` and `server action` for
+ * symbols under a `use client` or `use server` directive.
  */
-export function getSymbolKindLabel(symbol: { kind: string; role?: string | undefined }): string {
-  return symbol.role ?? symbol.kind;
+export function getSymbolKindLabel(symbol: KindLabelSource & { kind: string }): string {
+  return formatKindLabel(symbol);
 }
 
 /**

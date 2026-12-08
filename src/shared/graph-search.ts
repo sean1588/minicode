@@ -1,6 +1,7 @@
 import {
   compareGraphNodeIds,
   getGraphNodeKindLabel,
+  getGraphNodeStyleKey,
   getGraphNodeLabel,
   matchesGraphNodeQuery,
   type GraphSymbolNodeLike,
@@ -10,6 +11,8 @@ export interface GraphSearchNodeLike extends GraphSymbolNodeLike {
   kind?: string;
   /** Framework role (e.g. component, hook); shown in place of kind. */
   role?: string;
+  /** `use client` / `use server`; qualifies the kind label. */
+  directive?: string;
   filePath?: string;
   file?: string;
 }
@@ -20,6 +23,8 @@ export interface GraphSymbolSearchResult {
   label: string;
   subtitle: string;
   kind: string;
+  /** Role or kind, for picking the result's color. */
+  styleKey: string;
 }
 
 export interface GraphFileSearchResult {
@@ -120,6 +125,7 @@ export function buildGraphSearchResults({
         label: getGraphNodeLabel(node, id),
         subtitle: getGraphNodeFilePath(node),
         kind: getGraphNodeKindLabel(node).toLowerCase(),
+        styleKey: getGraphNodeStyleKey(node),
       };
     });
 

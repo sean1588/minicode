@@ -28,7 +28,7 @@ export interface RoleStyle extends KindColor {
 }
 
 /**
- * Framework roles (React's component, hook, context) override the syntactic
+ * Framework roles (React's route, component, hook, context, store) override the syntactic
  * kind's look. Applied as `role-<role>` node classes so they never collide
  * with kind classes.
  */
@@ -36,6 +36,8 @@ export const ROLE_STYLES: Record<string, RoleStyle> = {
   component: { border: '#73daca', bg: 'rgba(115,218,202,0.15)', shape: 'roundrectangle', size: 24 },
   hook:      { border: '#ff79c6', bg: 'rgba(255,121,198,0.15)', shape: 'ellipse', size: 18 },
   context:   { border: '#a9b1d6', bg: 'rgba(169,177,214,0.15)', shape: 'diamond', size: 22 },
+  route:     { border: '#f7768e', bg: 'rgba(247,118,142,0.15)', shape: 'round-tag', size: 24 },
+  store:     { border: '#9ece6a', bg: 'rgba(158,206,106,0.15)', shape: 'barrel', size: 22 },
 };
 
 export const EDGE_STYLES: Record<string, EdgeStyle> = {
@@ -122,6 +124,10 @@ export function buildStylesheet(): unknown[] {
       },
     });
   }
+
+  // Directives: client components get a dashed border, server actions a double one.
+  styles.push({ selector: 'node.directive-client', style: { 'border-style': 'dashed' } });
+  styles.push({ selector: 'node.directive-server', style: { 'border-style': 'double', 'border-width': 3 } });
 
   styles.push({ selector: 'node.pinned', style: { 'border-color': '#e0af68', 'border-width': 3 } });
   styles.push({ selector: 'node.faded', style: { 'opacity': 0.15 } });

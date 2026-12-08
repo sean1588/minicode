@@ -7,6 +7,7 @@ export type {
   DependencyEdge,
   DependencyEdgeKind,
   DependencyResolutionContext,
+  IndexFileContext,
   IndexedSymbol,
   LanguagePlugin,
   ProjectIndex,
