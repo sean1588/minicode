@@ -310,6 +310,10 @@ const agent = new CodingAgent({
 });
 ```
 
+By default, the agent caches the system prompt across turns. Call
+`agent.invalidateSystemPrompt()` when inputs such as pinned symbols change.
+The next model step rebuilds the prompt and keeps the current session.
+
 ## API Reference
 
 ### Core Classes
