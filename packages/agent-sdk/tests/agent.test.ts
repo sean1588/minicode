@@ -1033,6 +1033,37 @@ test("buildSystemPrompt override may return a Promise (async builder)", async ()
   assert.equal(capturedSystem, "ASYNC PROMPT");
 });
 
+test("invalidating a prompt during an async build keeps it out of the cache", async () => {
+  let builds = 0;
+  const agent = new CodingAgent({
+    config: createTestAgentConfig("/tmp"),
+    modelClient: {
+      async chat({ system }) {
+        return {
+          text: system,
+          toolCalls: [],
+          stopReason: "end_turn",
+          usage: { inputTokens: 1, outputTokens: 1 },
+        };
+      },
+    },
+    toolRegistry: new ToolRegistry([]),
+    buildSystemPrompt: async () => {
+      if (++builds === 1) {
+        await Promise.resolve();
+        agent.invalidateSystemPrompt();
+        return "old";
+      }
+      return "new";
+    },
+  });
+
+  assert.equal((await agent.runTurn("start")).text, "old");
+  assert.equal((await agent.runTurn("refresh")).text, "new");
+  assert.equal((await agent.runTurn("reuse")).text, "new");
+  assert.equal(builds, 2);
+});
+
 test("getSystemPromptSuffix still appends after the buildSystemPrompt override", async () => {
   let capturedSystem = "";
   const spyClient: ModelClient = {

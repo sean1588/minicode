@@ -3,9 +3,7 @@
  * Used to dynamically re-rank the code map so that relevant symbols
  * survive truncation within the fixed token budget.
  *
- * Focus is derived from:
- * - Symbol names in tool calls (read_symbol, find_references, get_dependencies)
- * - Symbol names mentioned in user messages (fuzzy match against index)
+ * The agent records symbol names from symbol-aware tool calls.
  */
 
 const MAX_FOCUS_SYMBOLS = 30;

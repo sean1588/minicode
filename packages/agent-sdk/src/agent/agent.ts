@@ -316,7 +316,7 @@ export class CodingAgent {
   private readonly fileReadCache: Map<string, number> = new Map();
 
   /** Cached system prompt for when dynamic prompts are disabled. */
-  private cachedSystemPrompt: string | undefined;
+  private systemPromptCache: { text?: string } = {};
 
   constructor(params: {
     config: AgentConfig;
@@ -375,6 +375,12 @@ export class CodingAgent {
 
   getSession(): Session {
     return this.session;
+  }
+
+  /** Rebuild a static prompt on the next step after a host changes its inputs. */
+  invalidateSystemPrompt(): void {
+    // An in-flight async builder can finish writing only to the old cache.
+    this.systemPromptCache = {};
   }
 
   getReasoningEffort(): AgentConfig["reasoningEffort"] {
@@ -560,7 +566,8 @@ export class CodingAgent {
       // running with dynamic prompts on.
       const dynamicPrompt = this.config.enableDynamicPrompt === true;
       let systemPrompt: string;
-      if (dynamicPrompt || !this.cachedSystemPrompt) {
+      const cache = this.systemPromptCache;
+      if (dynamicPrompt || !cache.text) {
         const codeMap = this.getCodeMap?.(dynamicPrompt ? this.getFocusSet() : undefined);
         const basePrompt = await this.buildSystemPrompt({
           config: this.config,
@@ -570,10 +577,10 @@ export class CodingAgent {
         const suffix = this.getSystemPromptSuffix?.();
         systemPrompt = suffix ? basePrompt + "\n\n" + suffix : basePrompt;
         if (!dynamicPrompt) {
-          this.cachedSystemPrompt = systemPrompt;
+          cache.text = systemPrompt;
         }
       } else {
-        systemPrompt = this.cachedSystemPrompt;
+        systemPrompt = cache.text;
       }
 
       const messages = this.session.getMessages();

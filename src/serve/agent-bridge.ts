@@ -190,7 +190,7 @@ export class AgentBridge {
       verbose: this.verbose,
       ...(session ? { session } : {}),
       ...(this.projectIndex !== undefined
-        ? { getCodeMap: (focusSymbols?: Set<string>) => this.projectIndex!.getCodeMap(undefined, focusSymbols) }
+        ? { getCodeMap: (focusSymbols?: Set<string>) => this.getCodeMap(undefined, focusSymbols) }
         : {}),
       onUiUpdate: onUiUpdate ?? ((event: UiUpdate) => {
         this.emit(event as ServerMessage);
@@ -742,9 +742,11 @@ export class AgentBridge {
     return refs;
   }
 
-  getCodeMap(tokenBudget?: number) {
+  getCodeMap(tokenBudget?: number, focusSymbols?: Set<string>) {
     if (!this.projectIndex) return undefined;
-    const focus = this.pinnedSymbols.size > 0 ? this.pinnedSymbols : undefined;
+    const focus = this.pinnedSymbols.size > 0
+      ? new Set([...this.pinnedSymbols, ...(focusSymbols ?? [])])
+      : focusSymbols;
     return this.projectIndex.getCodeMap(tokenBudget, focus);
   }
 
@@ -787,7 +789,10 @@ export class AgentBridge {
     if (!this.projectIndex) return false;
     const sym = this.projectIndex.getSymbol(name);
     if (!sym) return false;
-    this.pinnedSymbols.add(sym.qualifiedName);
+    if (!this.pinnedSymbols.has(sym.qualifiedName)) {
+      this.pinnedSymbols.add(sym.qualifiedName);
+      this.agent?.invalidateSystemPrompt();
+    }
     return true;
   }
 
@@ -795,7 +800,9 @@ export class AgentBridge {
     if (!this.projectIndex) return false;
     const sym = this.projectIndex.getSymbol(name);
     if (!sym) return false;
-    this.pinnedSymbols.delete(sym.qualifiedName);
+    if (this.pinnedSymbols.delete(sym.qualifiedName)) {
+      this.agent?.invalidateSystemPrompt();
+    }
     return true;
   }
 

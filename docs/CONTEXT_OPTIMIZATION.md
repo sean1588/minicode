@@ -95,7 +95,7 @@ Final assistant responses (no tool calls) are NOT capped — only intermediate t
 
 ### 4. Focus-adaptive code map
 
-**Files:** `src/indexer/code-map.ts`, `src/indexer/focus-tracker.ts`, `packages/agent-sdk/src/agent/agent.ts`
+**Files:** `src/indexer/code-map.ts`, `packages/agent-sdk/src/indexer/focus-tracker.ts`, `packages/agent-sdk/src/agent/agent.ts`, `src/serve/agent-bridge.ts`
 
 The code map is a compact project skeleton injected into the system prompt (~1,500 tokens). Previously, which symbols survived truncation was determined by a static ranking: exported > high reference count > entry points.
 
@@ -105,9 +105,9 @@ Now the code map dynamically adapts based on what the user is exploring:
 
 **Focus-aware ranking:** When generating the code map, focused symbols and their 1-hop dependency neighbors (both inbound and outbound edges in the dependency graph) are boosted above all other ranking criteria. Files containing focused symbols are also sorted to appear first.
 
-**Per-step regeneration:** The system prompt is rebuilt each step (not just once per turn), so the code map updates as the agent explores symbols within a multi-step turn. Focus persists across turns, so subsequent user messages benefit from symbols explored in prior exchanges.
+**Prompt updates:** By default the agent caches its system prompt across steps and turns. Pinning or unpinning a symbol in the web UI refreshes the code map on the next step. With `ENABLE_DYNAMIC_PROMPT=true`, the agent rebuilds the prompt every step using both pins and recent tool focus. Tool focus persists across turns.
 
-**Example:** If the user asks about the `Session` class and the agent calls `read_symbol("Session")`, the next code map will prioritize:
+**Example:** With dynamic prompts enabled, if the agent calls `read_symbol("Session")`, the next code map will prioritize:
 - `Session` itself
 - `SessionMessage`, `estimateMessageTokens` (dependencies of Session)
 - `CodingAgent` (which references Session via `session.trim()`)
